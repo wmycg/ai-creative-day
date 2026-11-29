@@ -1,0 +1,33 @@
+{
+  "name": "original-project-play-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": ["packages/*"],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:sdk": "npm run build -w @ai-creative-day/engine-sdk",
+    "dev": "npm run build:sdk && tsx watch src/server.ts",
+    "build": "npm run build:sdk && tsc -p tsconfig.json",
+    "start": "node dist/server.js",
+    "typecheck": "npm run build:sdk && tsc --noEmit -p tsconfig.json",
+    "test": "npm run build:sdk && tsx --test test/archive.test.ts test/detect.test.ts test/godot-web-sdk.test.ts test/unity.test.ts test/unreal-builder.test.ts test/unreal-session.test.ts test/service.test.ts test/engine-service.test.ts test/server.test.ts test/platform.test.ts"
+  },
+  "dependencies": {
+    "@ai-creative-day/engine-sdk": "0.1.0",
+    "@fastify/multipart": "^10.1.9",
+    "@fastify/static": "^11.0.0",
+    "fastify": "^5.12.8",
+    "yauzl": "^3.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/yauzl": "^3.4.0",
+    "@types/yazl": "^3.3.1",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "yazl": "^3.3.1"
+  }
+}

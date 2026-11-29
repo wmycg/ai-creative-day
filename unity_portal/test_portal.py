@@ -114,7 +114,7 @@ class FixtureBuilder:
         return {'ok': True, 'stage': 'complete', 'error': None}
 
 
-def check_fixture(directory):
+def check_fixture(directory, *, unity_export=False):
     if (directory / 'fail.flag').exists():
         raise BuildError('startup', 'Unity runtime did not start.')
 
@@ -192,6 +192,27 @@ class PortalTests(unittest.TestCase):
         with self.assertRaises(UnityAPIError) as failure:
             self.client.submit('alice', source)
         self.assertEqual((failure.exception.status, failure.exception.job['stage']), (422, 'archive'))
+
+    def test_export_publish_without_worker(self):
+        self.portal.worker_token = None
+        source = Path(self.temp.name) / 'export.zip'
+        with zipfile.ZipFile(source, 'w') as bundle:
+            bundle.writestr('Export/index.html', '<canvas></canvas>')
+            for suffix in ('loader.js', 'framework.js.br', 'wasm.gz', 'data.unityweb'):
+                bundle.writestr('Export/Build/game.' + suffix, 'fixture')
+        job = self.client.submit_web('alice', source)
+        self.assertIsNone(self.portal.claim())
+        self.assertEqual(self.terminal(job['id'])['status'], 'published')
+        self.assertIsNotNone(self.client.get_job('alice', job['id'])['playUrl'])
+        downloaded = self.client.download_artifact('alice', job['id'], source.with_name('download.zip'))
+        self.assertEqual(downloaded.read_bytes(), source.read_bytes())
+        source.write_bytes(project())
+        bad = self.client.submit_web('alice', source)
+        self.assertEqual(self.terminal(bad['id'])['stage'], 'artifact')
+        self.assertIsNone(self.client.get_job('alice', bad['id'])['playUrl'])
+        with self.assertRaises(UnityAPIError) as failure:
+            self.client.submit('alice', source)
+        self.assertEqual((failure.exception.status, failure.exception.job['stage']), (422, 'worker'))
 
     def test_expired_lease_cannot_publish(self):
         source = Path(self.temp.name) / 'original.zip'

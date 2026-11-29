@@ -67,7 +67,7 @@ class SmokeHandler(BaseHTTPRequestHandler):
         pass
 
 
-def smoke_test(directory):
+def smoke_test(directory, *, unity_export=False):
     try:
         from playwright.sync_api import sync_playwright
     except ImportError as error:
@@ -85,21 +85,51 @@ def smoke_test(directory):
                     chromium_sandbox=True, args=['--enable-unsafe-swiftshader'])
                 try:
                     context = browser.new_context(service_workers='block', accept_downloads=False)
-                    context.route('**/*', lambda route: route.continue_() if
-                                  route.request.url.startswith(origin + '/') else route.abort())
+                    def route_asset(route):
+                        if not route.request.url.startswith(origin + '/'):
+                            route.abort()
+                        elif unity_export and urlsplit(route.request.url).path.endswith('.loader.js'):
+                            response = route.fetch(max_redirects=0)
+                            headers = {key: value for key, value in response.headers.items()
+                                       if key not in ('content-encoding', 'content-length')}
+                            monitor = b'''\n; if (typeof createUnityInstance === 'function') {
+                              const startUnity = createUnityInstance;
+                              createUnityInstance = function (...args) {
+                                return startUnity.apply(this, args).then(instance => {
+                                  requestAnimationFrame(() => requestAnimationFrame(() => {
+                                    window.__portalUnityCanvas = args[0];
+                                  }));
+                                  return instance;
+                                });
+                              };
+                            }\n'''
+                            route.fulfill(response=response, headers=headers, body=response.body() + monitor)
+                        else:
+                            route.continue_()
+                    context.route('**/*', route_asset)
                     page = context.new_page()
                     page.on('pageerror', lambda error: issues.append(str(error)))
                     page.on('dialog', lambda dialog: (issues.append(dialog.message), dialog.dismiss()))
                     page.on('response', lambda response: issues.append(f'HTTP {response.status}: {response.url}')
                             if response.status >= 400 and response.request.resource_type != 'image' else None)
                     page.goto(origin + '/', wait_until='domcontentloaded', timeout=30_000)
-                    page.locator('#start-game').click(timeout=10_000)
-                    page.wait_for_function("['ready', 'error'].includes(document.body.dataset.unityStatus)",
-                                           timeout=120_000)
-                    if page.locator('body').get_attribute('data-unity-status') != 'ready':
-                        issues.append(page.locator('#unity-status').inner_text(timeout=2000))
-                    if not page.locator('#unity-canvas').is_visible():
-                        issues.append('Unity canvas is not visible.')
+                    if unity_export:
+                        start = page.locator('#start-game')
+                        if start.is_visible():
+                            start.click(timeout=10_000)
+                        page.wait_for_function('''() => {
+                            const canvas = window.__portalUnityCanvas;
+                            return canvas?.isConnected && canvas.getClientRects().length > 0 &&
+                                   canvas.getBoundingClientRect().width > 0 && canvas.getBoundingClientRect().height > 0;
+                        }''', timeout=120_000)
+                    else:
+                        page.locator('#start-game').click(timeout=10_000)
+                        page.wait_for_function("['ready', 'error'].includes(document.body.dataset.unityStatus)",
+                                               timeout=120_000)
+                        if page.locator('body').get_attribute('data-unity-status') != 'ready':
+                            issues.append(page.locator('#unity-status').inner_text(timeout=2000))
+                        if not page.locator('#unity-canvas').is_visible():
+                            issues.append('Unity canvas is not visible.')
                     if issues:
                         raise BuildError('startup', '\n'.join(issues[:8]))
                 finally:

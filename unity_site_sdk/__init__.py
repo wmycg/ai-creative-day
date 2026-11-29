@@ -91,11 +91,18 @@ class UnityClient:
 
     def submit(self, user_id: str, source_zip: str | os.PathLike) -> dict:
         """Stream an original Unity project ZIP and return the queued job."""
-        path = Path(source_zip)
+        return self._submit_zip(user_id, source_zip, 'project')
+
+    def submit_web(self, user_id: str, web_zip: str | os.PathLike) -> dict:
+        """Publish an exported Unity Web ZIP without scheduling a Unity build."""
+        return self._submit_zip(user_id, web_zip, 'web')
+
+    def _submit_zip(self, user_id, archive, kind):
+        path = Path(archive)
         if path.suffix.lower() != '.zip':
-            raise ValueError('Expected an original project ZIP.')
+            raise ValueError('Expected a ZIP file.')
         with path.open('rb') as source:
-            query = '?' + urlencode({'name': path.name})
+            query = '?' + urlencode({'name': path.name, 'kind': kind})
             with self._request('POST', query, user_id, body=source, size=os.fstat(source.fileno()).st_size,
                                expected=202) as response:
                 return self._json(response, 'job')

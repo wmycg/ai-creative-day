@@ -138,11 +138,26 @@ def extract_project(path, project_dir):
         raise ArchiveError('archive', f'Cannot extract Unity ZIP: {error}') from error
 
 
-def extract_web(path, target):
+def extract_web(path, target, *, unity_export=False):
     target.mkdir()
     try:
         with zipfile.ZipFile(path) as bundle:
-            for parts, item in _entries(bundle).items():
+            entries = _entries(bundle)
+            if unity_export:
+                suffixes = ('.loader.js', '.framework.js', '.wasm', '.data')
+                build_assets = {}
+                for parts in entries:
+                    if len(parts) > 1 and parts[-2] == 'Build':
+                        name = re.sub(r'\.(gz|br|unityweb)$', '', parts[-1].lower())
+                        build_assets.setdefault(parts[:-2], set()).update(
+                            suffix for suffix in suffixes if name.endswith(suffix))
+                roots = [root for root, assets in build_assets.items()
+                         if len(assets) == len(suffixes) and (*root, 'index.html') in entries]
+                if len(roots) != 1:
+                    raise ArchiveError('artifact', 'Expected one Unity Web export with index.html and Build loader, framework, Wasm and data.')
+                root = roots[0]
+                entries = {parts[len(root):]: item for parts, item in entries.items() if parts[:len(root)] == root}
+            for parts, item in entries.items():
                 output_path = target.joinpath(*parts)
                 output_path.parent.mkdir(parents=True, exist_ok=True)
                 with bundle.open(item) as source, output_path.open('xb') as output:

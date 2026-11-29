@@ -53,7 +53,7 @@ class Portal:
     def __init__(self, root, token, game_origin, max_mib, worker_token, *, site_tokens=None,
                  startup_check=smoke_test, lease_seconds=120):
         self.token = token.encode('utf-8')
-        self.worker_token = worker_token.encode('utf-8')
+        self.worker_token = worker_token.encode('utf-8') if worker_token else None
         self.site_tokens = {site: value.encode('ascii') for site, value in (site_tokens or {}).items()}
         self.game_origin = game_origin
         self.max_mib = max_mib
@@ -124,7 +124,7 @@ class Portal:
             self.db.execute('UPDATE jobs SET status=?,stage=?,error=?,version=COALESCE(?,version) WHERE id=?',
                             (status, stage, error, version, job_id))
 
-    def upload(self, game, filename, stream, remaining, *, owner=None):
+    def upload(self, game, filename, stream, remaining, *, owner=None, kind='project'):
         job_id = uuid.uuid4().hex
         if owner is not None and game is None:
             game = job_id
@@ -135,9 +135,14 @@ class Portal:
                             (job_id, game, filename, None, 'uploading', 'archive', None, now()))
             if owner is not None:
                 self.db.execute('INSERT INTO site_jobs VALUES (?,?,?)', (job_id, *owner))
+        if kind == 'web':
+            return self._upload_web(job_id, directory, stream, remaining)
         source = directory / 'source.zip'
         try:
             receive_file(source, stream, remaining).rename(source)
+            if not self.worker_token:
+                source.unlink()
+                raise ArchiveError('worker', 'Original-project builds are disabled. Submit an exported Unity Web ZIP.')
             info = inspect_project(source)
             append_log(directory, f'ZIP accepted. Unity {info.version}.')
         except (ArchiveError, OSError) as error:
@@ -147,6 +152,22 @@ class Portal:
             return self.list_jobs(job_id)[0]
         with self.cv:
             self._set(job_id, 'queued', 'queued', version=info.version)
+            return self.list_jobs(job_id)[0]
+
+    def _upload_web(self, job_id, directory, stream, remaining):
+        try:
+            artifact = directory / 'attempt-0' / 'build.zip'
+            artifact.parent.mkdir()
+            receive_file(artifact, stream, remaining).rename(artifact)
+            append_log(directory, 'Unity Web ZIP received. Awaiting validation.')
+        except OSError as error:
+            self._set(job_id, 'failed', 'archive', str(error)[:4000])
+            return self.list_jobs(job_id)[0]
+        with self.cv, self.db:
+            # Attempt zero comes from a direct upload and never has a Worker lease.
+            self.db.execute('INSERT INTO claims VALUES (?, 0, ?, 0, 1)', (job_id, ''))
+            self.db.execute("UPDATE jobs SET status='running', stage='artifact' WHERE id=?", (job_id,))
+            self.cv.notify()
             return self.list_jobs(job_id)[0]
 
     def _clean_attempts(self):
@@ -160,10 +181,9 @@ class Portal:
             for path in directory.glob('.source.zip.*.part'):
                 path.unlink(missing_ok=True)
             for attempt in directory.glob('attempt-*'):
-                if attempt.name == f'attempt-{live.get(directory.name)}':
-                    for path in attempt.glob('.*.part'):
-                        path.unlink(missing_ok=True)
-                else:
+                for path in attempt.glob('.*.part'):
+                    path.unlink(missing_ok=True)
+                if attempt.name != f'attempt-{live.get(directory.name)}':
                     (attempt / 'build.zip').unlink(missing_ok=True)
                     shutil.rmtree(attempt / 'web', ignore_errors=True)
 
@@ -271,10 +291,13 @@ class Portal:
                 if not target.is_dir():
                     self._advance(job_id, stage)
                     shutil.rmtree(web, ignore_errors=True)
-                    extract_web(attempt / 'build.zip', web)
+                    extract_web(attempt / 'build.zip', web, unity_export=job['attempt'] == 0)
                     stage = 'startup'
                     self._advance(job_id, stage)
-                    self.startup_check(web)
+                    if job['attempt'] == 0:
+                        self.startup_check(web, unity_export=True)
+                    else:
+                        self.startup_check(web)
                 stage = 'publish'
                 self._advance(job_id, stage)
                 self._publish(job, web)
@@ -388,6 +411,9 @@ class AdminHandler(Handler):
             return
         if not self.authorized():
             return
+        if not self.portal.worker_token:
+            self.reply(503, {'error': 'Original-project builds are disabled.'})
+            return
         query = parse_qs(request.query)
         game, name = (query.get(key, [''])[0] for key in ('game', 'name'))
         if not SLUG.fullmatch(game) or not name.lower().endswith('.zip') or len(name) > 255:
@@ -438,7 +464,12 @@ class SiteHandler(Handler):
         owner = self.identity()
         if owner is None:
             return
-        name = parse_qs(request.query).get('name', [''])[0]
+        query = parse_qs(request.query, keep_blank_values=True)
+        kind = query.get('kind', ['project'])
+        if kind not in (['project'], ['web']):
+            self.reply(400, {'error': 'Expected kind=project or kind=web.'})
+            return
+        name = query.get('name', [''])[0]
         if not name.lower().endswith('.zip') or len(name) > 255 or '/' in name or '\\' in name:
             self.reply(400, {'error': 'A ZIP filename is required.'})
             return
@@ -452,7 +483,7 @@ class SiteHandler(Handler):
             self.reply(413, {'error': 'ZIP exceeds the upload limit.'})
             return
         self.connection.settimeout(60)
-        job = self.public_job(self.portal.upload(None, name, self.rfile, size, owner=owner))
+        job = self.public_job(self.portal.upload(None, name, self.rfile, size, owner=owner, kind=kind[0]))
         if job['status'] == 'failed':
             self.reply(422, {'job': job, 'error': job['error']})
         else:
@@ -519,8 +550,8 @@ class WorkerHandler(Handler):
         return size
 
     def _dispatch(self):
-        if not secrets.compare_digest(self.headers.get('Authorization', '').encode('utf-8'),
-                                      b'Bearer ' + self.portal.worker_token):
+        if not self.portal.worker_token or not secrets.compare_digest(
+                self.headers.get('Authorization', '').encode('utf-8'), b'Bearer ' + self.portal.worker_token):
             self.reply(401, {'error': 'Worker authorization required.'}, WWW_Authenticate='Bearer')
             return
         self.connection.settimeout(60)
@@ -610,7 +641,7 @@ def main():
     if len(token) < 24 or not token.isascii():
         parser.error('Set UNITY_ADMIN_TOKEN to a random ASCII token of at least 24 characters.')
     worker_token = os.environ.get('UNITY_WORKER_TOKEN', '')
-    if len(worker_token) < 24 or not worker_token.isascii() or worker_token == token:
+    if worker_token and (not re.fullmatch(r'[!-~]{24,256}', worker_token) or worker_token == token):
         parser.error('Set UNITY_WORKER_TOKEN to a separate random ASCII token of at least 24 characters.')
     try:
         site_tokens = json.loads(os.environ.get('UNITY_SITE_TOKENS', '{}'))

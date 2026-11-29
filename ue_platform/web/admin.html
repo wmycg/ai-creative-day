@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>构建控制台 · UE 串流</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.55 system-ui, sans-serif; color: #eff3ff; background: #10131c; }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: radial-gradient(ellipse at top left, #242e50, transparent 62%) no-repeat; }
+    main { max-width: 62rem; margin: auto; padding: clamp(1rem, 5vw, 3.5rem); }
+    h1, h2, p { margin: 0; } h1 { font-size: clamp(2rem, 6vw, 3.6rem); } h2 { font-size: 1.17rem; }
+    header, section { margin-bottom: 1rem; }
+    header p, .muted { color: #b9c4de; }
+    .eyebrow { letter-spacing: .18em; color: #a8f1d8; font-weight: 700; font-size: .75rem; }
+    section { padding: 1.2rem; border: 1px solid #3a4562; border-radius: 1rem; background: #1a2030; }
+    form, .bar { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+    form { margin-top: .65rem; } .bar { justify-content: space-between; }
+    input, button { font: inherit; color: inherit; border-radius: .55rem; border: 1px solid #586584; padding: .45rem .75rem; }
+    input { background: #121725; flex: 1 1 13rem; min-width: 0; }
+    button { background: #293554; cursor: pointer; } button.primary { background: #a8f1d8; border-color: #a8f1d8; color: #102c24; font-weight: 700; }
+    button:disabled { opacity: .5; cursor: not-allowed; } :focus-visible { outline: 2px solid #a8f1d8; outline-offset: 3px; }
+    .table-wrap { overflow: auto; margin-top: .6rem; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th, td { padding: .55rem; border-bottom: 1px solid #35405a; overflow-wrap: anywhere; }
+    th { color: #b9c4de; white-space: nowrap; } td:last-child { white-space: nowrap; } td:last-child button + button { margin-left: .35rem; }
+    .active { color: #a8f1d8; font-weight: 700; }
+    #notice { min-height: 1.6em; margin-top: .6rem; } #notice[data-error] { color: #ffb7b7; }
+    pre { margin: .7rem 0 0; padding: .75rem; max-height: 22rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: #121725; border-radius: .55rem; }
+    a { color: #a8f1d8; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span class="eyebrow">UE 串流 / 管理员</span>
+      <h1>构建控制台</h1>
+      <p>上传构建包、查看日志，并在独立页面验收候选版本。</p>
+    </header>
+    <section aria-labelledby="access-title">
+      <h2 id="access-title">管理员凭据</h2>
+      <p id="bearer-hint" class="muted">凭据仅保留在当前页面内存，刷新后需重新输入。</p>
+      <form id="auth" autocomplete="off">
+        <input id="bearer" type="password" aria-label="管理员 Bearer 令牌" aria-describedby="bearer-hint" placeholder="输入管理员 Bearer 令牌" required>
+        <button class="primary" type="submit">保存并加载</button>
+      </form>
+    </section>
+    <section aria-labelledby="upload-title">
+      <h2 id="upload-title">上传构建</h2>
+      <form id="upload" autocomplete="off">
+        <input id="zip" type="file" accept=".zip,application/zip" aria-label="构建 ZIP 包" required>
+        <button id="send" class="primary" type="submit" disabled>上传 ZIP</button>
+      </form>
+    </section>
+    <section aria-labelledby="build-title">
+      <div class="bar"><h2 id="build-title">构建列表</h2><button id="refresh" type="button" disabled>刷新列表</button></div>
+      <p id="notice" class="muted" role="status">请先输入管理员凭据。</p>
+      <p id="smoke-link" hidden><a id="open-smoke" target="_blank" rel="noopener noreferrer">打开候选试玩页</a></p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th scope="col">ID</th><th scope="col">状态</th><th scope="col">阶段</th><th scope="col">在用</th><th scope="col">操作</th></tr></thead>
+          <tbody id="builds"></tbody>
+        </table>
+      </div>
+    </section>
+    <section aria-labelledby="log-title">
+      <h2 id="log-title">构建日志</h2>
+      <pre id="log" tabindex="0">选择一个构建查看日志。</pre>
+    </section>
+  </main>
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const buildsPath = '/api/admin/builds';
+    let bearer = '';
+    let busy = false;
+
+    function notice(message, error = false) {
+      $('notice').textContent = message;
+      $('notice').toggleAttribute('data-error', error);
+    }
+
+    function updateControls() {
+      $('bearer').disabled = busy;
+      $('auth').querySelector('button').disabled = busy;
+      for (const button of [$('send'), $('refresh'), ...$('builds').querySelectorAll('button')]) {
+        button.disabled = busy || !bearer;
+      }
+    }
+
+    async function request(path, options = {}) {
+      const response = await fetch(path, {
+        ...options, cache: 'no-store',
+        headers: { Authorization: `Bearer ${bearer}`, ...options.headers }
+      });
+      if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`);
+      return response;
+    }
+
+    async function run(message, task) {
+      if (busy || !bearer) return;
+      busy = true;
+      updateControls();
+      notice(message);
+      try {
+        await task();
+      } catch (error) {
+        notice(error instanceof TypeError ? '请求未完成，请检查网络后重试。' : error.message, true);
+      } finally {
+        busy = false;
+        updateControls();
+      }
+    }
+
+    async function loadBuilds() {
+      const { builds } = await (await request(buildsPath)).json();
+      $('builds').replaceChildren();
+      for (const build of builds) {
+        const row = $('builds').insertRow();
+        for (const value of [build.id, build.status, build.phase]) row.insertCell().textContent = value ?? '—';
+        const active = row.insertCell();
+        active.textContent = build.active ? '在用' : '否';
+        active.classList.toggle('active', Boolean(build.active));
+        const actions = row.insertCell();
+        const path = `${buildsPath}/${encodeURIComponent(build.id)}`;
+        addAction(actions, '查看日志', () => run('正在读取日志…', async () => {
+          $('log-title').textContent = `构建日志 · ${build.id}`;
+          $('log').textContent = '正在读取…';
+          try {
+            $('log').textContent = (await (await request(`${path}/log`)).text()) || '暂无日志。';
+            notice('日志已加载。');
+          } catch (error) {
+            $('log').textContent = '日志加载失败。';
+            throw error;
+          }
+        }));
+        if (!build.active) addAction(actions, '候选试玩', () => startSmoke(path));
+      }
+    }
+
+    function addAction(cell, label, handler) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', handler);
+      cell.append(button);
+    }
+
+    function startSmoke(path) {
+      if (busy || !bearer) return;
+      const tab = window.open('about:blank', '_blank');
+      if (tab) tab.opener = null;
+      $('smoke-link').hidden = true;
+      $('open-smoke').removeAttribute('href');
+      void run('正在创建候选试玩会话…', async () => {
+        try {
+          const { id, token } = await (await request(`${path}/smoke`, { method: 'POST' })).json();
+          const url = `/play#${new URLSearchParams({ id, token, smoke: '1' })}`;
+          $('open-smoke').href = url;
+          if (tab && !tab.closed) {
+            tab.location.replace(url);
+            notice('已在新标签页打开候选试玩。');
+          } else {
+            $('smoke-link').hidden = false;
+            notice('新标签页未打开，请点击下方链接。');
+          }
+        } catch (error) {
+          tab?.close();
+          throw error;
+        }
+      });
+    }
+
+    function refresh() {
+      return run('正在加载构建列表…', async () => {
+        await loadBuilds();
+        notice($('builds').rows.length ? '构建列表已更新。' : '暂无构建，请上传 ZIP 包。');
+      });
+    }
+
+    $('auth').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const value = $('bearer').value.trim().replace(/^Bearer\s+/i, '');
+      $('bearer').value = '';
+      if (!value) return notice('请输入有效的管理员令牌。', true);
+      bearer = value;
+      $('builds').replaceChildren();
+      $('log-title').textContent = '构建日志';
+      $('log').textContent = '选择一个构建查看日志。';
+      $('smoke-link').hidden = true;
+      $('open-smoke').removeAttribute('href');
+      void refresh();
+    });
+    $('refresh').addEventListener('click', refresh);
+    $('upload').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const file = $('zip').files[0];
+      if (!file || !/\.zip$/i.test(file.name) || !file.size) return notice('请选择非空的 ZIP 文件。', true);
+      void run('正在上传 ZIP…', async () => {
+        const { id } = await (await request(buildsPath, {
+          method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file
+        })).json();
+        $('zip').value = '';
+        try {
+          await loadBuilds();
+          notice(`构建 ${id} 已上传。`);
+        } catch {
+          notice(`构建 ${id} 已上传，但列表刷新失败，请手动刷新。`, true);
+        }
+      });
+    });
+  </script>
+</body>
+</html>

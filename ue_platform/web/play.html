@@ -1,0 +1,397 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>云端试玩 · UE 串流</title>
+  <style>
+    :root { color-scheme: dark; font: 16px/1.6 system-ui, sans-serif; color: #eff3ff; background: #10131c; }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body { margin: 0; background: radial-gradient(ellipse at top left, #242e50, transparent 62%) no-repeat; }
+    main { max-width: 70rem; margin: auto; padding: clamp(1rem, 5vw, 3.5rem); }
+    h1, h2, p { margin: 0; } h1 { font-size: clamp(2rem, 6vw, 3.6rem); } h2 { font-size: 1.17rem; }
+    header { margin-bottom: 1rem; }
+    .eyebrow { letter-spacing: .18em; color: #a8f1d8; font-weight: 700; font-size: .75rem; }
+    .muted, header p { color: #b9c4de; }
+    .panel { border: 1px solid #3a4562; border-radius: 1rem; background: #1a2030; overflow: hidden; }
+    .bar, .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .65rem; }
+    .bar { justify-content: space-between; padding: 1rem; }
+    .stage { position: relative; isolation: isolate; aspect-ratio: 16 / 9; background: #080b12; border-bottom: 1px solid #3a4562; overflow: hidden; }
+    #player, .surface { position: absolute; inset: 0; }
+    #player video { display: block; width: 100%; height: 100%; object-fit: contain; }
+    video.supplied { position: absolute; inset: 0; z-index: -1; }
+    .idle { position: absolute; inset: 0; display: grid; place-content: center; text-align: center; padding: 1rem; pointer-events: none;
+      background: radial-gradient(ellipse at center, #222d48, transparent 70%); }
+    .idle strong { font-size: clamp(1.15rem, 3vw, 1.8rem); }
+    .status::before { content: ''; display: inline-block; width: .6rem; height: .6rem; margin-right: .5rem; border-radius: 50%; background: #a8f1d8; }
+    .status[data-error]::before { background: #ffb7b7; }
+    .status[data-error], .feedback[data-error] { color: #ffb7b7; }
+    .smoke { margin-top: 1rem; padding: 1.1rem; }
+    form { display: grid; gap: .65rem; margin-top: .7rem; }
+    input, button { font: inherit; color: inherit; border: 1px solid #586584; border-radius: .55rem; padding: .45rem .75rem; }
+    input[type='password'] { background: #121725; flex: 1 1 15rem; min-width: 0; }
+    input[type='checkbox'] { accent-color: #a8f1d8; }
+    button { background: #293554; cursor: pointer; } button.primary { background: #a8f1d8; border-color: #a8f1d8; color: #102c24; font-weight: 700; }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    :focus-visible { outline: 2px solid #a8f1d8; outline-offset: 3px; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <span id="mode" class="eyebrow">UE 串流 / 稳定版</span>
+      <h1 id="title">云端试玩</h1>
+      <p id="intro">无需下载，连接后直接在浏览器中试玩。</p>
+    </header>
+    <section class="panel" aria-label="串流播放器">
+      <div class="stage">
+        <div id="player"></div>
+        <div id="idle" class="idle"><strong>串流画面</strong><span class="muted">连接后将在这里显示</span></div>
+      </div>
+      <div class="bar">
+        <p id="status" class="status" role="status">尚未开始试玩。</p>
+        <div class="actions">
+          <button id="start" class="primary" type="button">开始试玩</button>
+          <button id="end" type="button" disabled>结束试玩</button>
+        </div>
+      </div>
+    </section>
+    <section id="smoke" class="panel smoke" aria-labelledby="smoke-title" hidden>
+      <h2 id="smoke-title">候选版本验收</h2>
+      <p class="muted">画面连续播放后，请在游戏内操作并确认画面有相应反馈，再提交验收。</p>
+      <p id="frames" class="muted">等待连续视频帧。</p>
+      <form id="confirm" autocomplete="off">
+        <label><input id="interacted" type="checkbox" disabled> 我已实际操作，并验证游戏对输入有响应</label>
+        <div class="actions">
+          <input id="bearer" type="password" autocomplete="off" aria-label="管理员 Bearer 令牌" placeholder="手动输入管理员 Bearer 令牌" required>
+          <button id="submit" class="primary" type="submit" disabled>确认验收</button>
+        </div>
+        <p id="feedback" class="feedback" role="status"></p>
+      </form>
+    </section>
+  </main>
+  <script type="module">
+    const $ = (id) => document.getElementById(id);
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    const smoke = fragment.get('smoke') === '1';
+    const terminal = new Set(['ended', 'expired', 'failed', 'cleanup', 'cancelled']);
+    const unavailable = new Set([401, 403, 404, 409, 410]);
+    let session = null;
+    let sdk;
+    let leaving = false;
+
+    function message(id, text, error = false) {
+      $(id).textContent = text;
+      $(id).toggleAttribute('data-error', error);
+    }
+
+    async function request(path, { token, headers, ...options } = {}) {
+      const response = await fetch(path, {
+        cache: 'no-store', ...options,
+        headers: { ...headers, ...(token ? { Authorization: `Bearer ${token}` } : {}) }
+      });
+      if (!response.ok) {
+        const error = new Error(`请求失败（HTTP ${response.status}）`);
+        error.status = response.status;
+        throw error;
+      }
+      return response;
+    }
+
+    function loadSdk() {
+      sdk ??= import('/player-sdk.js').then((module) => {
+        if (typeof module.createPlayer !== 'function') throw new Error('播放器 SDK 未导出 createPlayer。');
+        return module.createPlayer;
+      }, () => { throw new Error('无法加载 /player-sdk.js，请联系运维确认已部署匹配版本的 Epic 播放器 SDK。'); });
+      return sdk;
+    }
+
+    function sessionPath(current) {
+      return `/api/play/${encodeURIComponent(current.id)}`;
+    }
+
+    function dispose(current, text, error = false) {
+      if (session !== current) return;
+      session = null;
+      clearTimeout(current.pollTimer);
+      clearTimeout(current.reconnectTimer);
+      current.pollRequest?.abort();
+      current.stopFrames?.();
+      try { current.player?.destroy(); } catch { /* 页面仍需清理播放器节点。 */ }
+      $('player').replaceChildren();
+      $('idle').hidden = false;
+      $('end').disabled = true;
+      $('start').disabled = smoke;
+      $('bearer').value = '';
+      updateConfirm();
+      message('status', text, error);
+    }
+
+    async function poll(current) {
+      if (session !== current) return;
+      let delay = 2000;
+      const controller = new AbortController();
+      current.pollRequest = controller;
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      try {
+        const response = await request(sessionPath(current), { token: current.token, signal: controller.signal });
+        const { status, position } = await response.json();
+        if (session !== current) return;
+        if (terminal.has(status)) return dispose(current, '试玩会话已结束。');
+        if (status === 'ready') {
+          delay = 5000;
+          if (!current.connecting && !current.ending) void connect(current);
+        } else if (!current.ending) {
+          const text = status === 'queued' ? `正在排队${Number.isInteger(position) ? ` · 当前第 ${position} 位` : ''}。`
+            : status === 'starting' ? '正在启动游戏…' : `会话状态：${status}`;
+          message('status', text);
+        }
+      } catch (error) {
+        if (session !== current) return;
+        if (unavailable.has(error.status)) return dispose(current, '会话已结束、过期或不可用。', true);
+        if (!current.ending) message('status', '无法刷新会话状态，正在重试…', true);
+      } finally {
+        clearTimeout(timeout);
+        if (session === current) current.pollTimer = setTimeout(() => poll(current), delay);
+      }
+    }
+
+    async function connect(current) {
+      current.connecting = true;
+      message('status', '正在连接串流…');
+      try {
+        const createPlayer = await loadSdk();
+        if (session !== current) return;
+        const element = document.createElement('div');
+        element.className = 'surface';
+        const video = document.createElement('video');
+        video.autoplay = true;
+        video.playsInline = true;
+        video.className = 'supplied';
+        element.append(video);
+        $('player').replaceChildren(element);
+        $('idle').hidden = true;
+        const url = new URL(`/signal/${encodeURIComponent(current.id)}`, location.origin);
+        url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+        url.searchParams.set('token', current.token);
+        const player = await createPlayer({ element, url: url.href, video, onStatus(status) {
+          if (session !== current || current.ending) return;
+          const labels = { connecting: '正在连接串流…', connected: '已连接，等待游戏画面…',
+            playing: '正在试玩。', disconnected: '串流已断开，正在重连…', error: '串流连接失败，正在重试…' };
+          const label = typeof status === 'string' && Object.hasOwn(labels, status) ? labels[status] : '';
+          if (label) message('status', label, status === 'disconnected' || status === 'error');
+          if (status === 'disconnected' || status === 'error') {
+            clearTimeout(current.reconnectTimer);
+            current.reconnectTimer = setTimeout(() => {
+              if (session !== current || current.ending) return;
+              current.stopFrames?.();
+              current.frameCount = 0;
+              current.lastAdvance = 0;
+              current.sawVideo = false;
+              current.player?.destroy();
+              current.player = null;
+              current.connecting = false;
+              updateConfirm();
+            }, 1800);
+          }
+        } });
+        if (typeof player?.destroy !== 'function') throw new Error('播放器 SDK 未返回带 destroy() 的实例。');
+        if (session !== current) { player.destroy(); return; }
+        current.player = player;
+        current.stopFrames = watchFrames(current, element);
+      } catch (error) {
+        if (session !== current) return;
+        $('player').replaceChildren();
+        $('idle').hidden = false;
+        const detail = '播放器未能启动，请检查 /player-sdk.js 和串流服务。';
+        current.connecting = false;
+        if (!current.ending) message('status', detail, true);
+      }
+    }
+
+    function watchFrames(current, element) {
+      let video, source, callback, lastCount, callbackFrames = 0, total = 0, samples = 0;
+      let lastSample = 0;
+      const playable = (item) => item.videoWidth > 0 && item.readyState >= 2 && !item.paused && !item.ended;
+      function reset() {
+        total = 0;
+        samples = 0;
+        current.frameCount = 0;
+        current.lastAdvance = 0;
+      }
+      function onFrame() {
+        callbackFrames++;
+        callback = video.requestVideoFrameCallback(onFrame);
+      }
+      function stopCallback() {
+        if (callback !== undefined) video.cancelVideoFrameCallback(callback);
+        callback = undefined;
+      }
+      const timer = setInterval(() => {
+        const now = performance.now();
+        const next = Array.from(element.querySelectorAll('video')).find(playable);
+        const nextSource = next?.srcObject ?? next?.currentSrc;
+        if (next !== video || nextSource !== source) {
+          stopCallback();
+          video = next;
+          source = nextSource;
+          callbackFrames = 0;
+          lastCount = undefined;
+          reset();
+          if (video?.requestVideoFrameCallback) callback = video.requestVideoFrameCallback(onFrame);
+        }
+        if (document.hidden || !video || (lastSample && now - lastSample > 1000)) {
+          reset();
+          lastCount = undefined;
+        }
+        lastSample = now;
+        if (!document.hidden && video) {
+          const quality = video.getVideoPlaybackQuality?.();
+          const count = callback !== undefined ? callbackFrames
+            : quality ? quality.totalVideoFrames - quality.droppedVideoFrames : undefined;
+          if (lastCount !== undefined && count > lastCount) {
+            total += count - lastCount;
+            samples++;
+            current.lastAdvance = now;
+            if (samples >= 4) current.frameCount = total;
+            if (!current.sawVideo) {
+              current.sawVideo = true;
+              if (!current.ending) message('status', '正在试玩。');
+            }
+          } else {
+            reset();
+          }
+          lastCount = count;
+        }
+        updateConfirm();
+      }, 400);
+      return () => { clearInterval(timer); stopCallback(); };
+    }
+
+    function freshFrames(current) {
+      return current && !document.hidden && performance.now() - current.lastAdvance < 850 ? current.frameCount : 0;
+    }
+
+    function updateConfirm() {
+      if (!smoke) return;
+      const frames = freshFrames(session);
+      const available = frames > 0 && !session.ending && !session.confirmed;
+      if (!available) $('interacted').checked = false;
+      $('interacted').disabled = !available || session.confirming;
+      $('submit').disabled = !available || session.confirming || !$('interacted').checked || !$('bearer').value.trim();
+      $('bearer').disabled = !session || session.confirmed || session.confirming;
+      $('frames').textContent = frames ? `已检测到连续视频帧（${frames} 帧）。` : '等待连续视频帧。';
+    }
+
+    function begin(id, token) {
+      session = { id, token, frameCount: 0, lastAdvance: 0 };
+      $('end').disabled = false;
+      updateConfirm();
+      message('status', '正在获取会话状态…');
+      void poll(session);
+    }
+
+    $('start').addEventListener('click', async () => {
+      if (smoke || session || $('start').disabled) return;
+      $('start').disabled = true;
+      message('status', '正在加载播放器 SDK…');
+      try {
+        await loadSdk();
+      } catch (error) {
+        message('status', error.message, true);
+        $('start').disabled = false;
+        return;
+      }
+      if (leaving) return;
+      message('status', '正在申请试玩会话…');
+      try {
+        const response = await request('/api/play', { method: 'POST' });
+        const { id, token } = await response.json();
+        if (leaving) {
+          void request(sessionPath({ id }), { method: 'DELETE', token, keepalive: true }).catch(() => {});
+          return;
+        }
+        begin(id, token);
+      } catch (error) {
+        message('status', error.status === 409 ? '当前没有可用的稳定版本。' : '无法创建试玩会话，请稍后重试。', true);
+        $('start').disabled = false;
+      }
+    });
+
+    $('end').addEventListener('click', async () => {
+      const current = session;
+      if (!current || current.ending) return;
+      current.ending = true;
+      $('end').disabled = true;
+      updateConfirm();
+      message('status', '正在结束试玩…');
+      try {
+        await request(sessionPath(current), { method: 'DELETE', token: current.token, signal: AbortSignal.timeout(8000) });
+        dispose(current, '试玩已结束。');
+      } catch (error) {
+        if (session !== current) return;
+        if (unavailable.has(error.status)) return dispose(current, '会话已结束或不可用。');
+        current.ending = false;
+        $('end').disabled = false;
+        updateConfirm();
+        message('status', '暂时无法结束会话，请重试。', true);
+      }
+    });
+
+    $('interacted').addEventListener('change', updateConfirm);
+    $('bearer').addEventListener('input', updateConfirm);
+    document.addEventListener('visibilitychange', updateConfirm);
+    $('confirm').addEventListener('submit', async (event) => {
+      event.preventDefault();
+      const current = session;
+      const frames = freshFrames(current);
+      const bearer = $('bearer').value.trim().replace(/^Bearer\s+/i, '');
+      if (!smoke || !frames || !current || current.confirming || current.confirmed || current.ending || !$('interacted').checked || !bearer) return;
+      current.confirming = true;
+      $('bearer').value = '';
+      updateConfirm();
+      message('feedback', '正在提交验收…');
+      try {
+        await request(`/api/admin/smoke/${encodeURIComponent(current.id)}/confirm`, {
+          method: 'POST', token: bearer, headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ token: current.token, frames }), signal: AbortSignal.timeout(10000)
+        });
+        current.confirmed = true;
+        message('feedback', '验收已通过，可以结束试玩。');
+      } catch (error) {
+        const detail = error.status === 401 || error.status === 403 ? '管理员凭据未通过，请重新输入。'
+          : error.status === 409 ? '服务器未接受验收，请确认候选状态和串流连接。' : '提交未确认，请检查网络或回管理页核对构建状态。';
+        message('feedback', detail, true);
+      } finally {
+        current.confirming = false;
+        updateConfirm();
+      }
+    });
+
+    window.addEventListener('pagehide', () => {
+      leaving = true;
+      const current = session;
+      if (!current) return;
+      dispose(current, '试玩已结束。');
+      void request(sessionPath(current), { method: 'DELETE', token: current.token, keepalive: true }).catch(() => {});
+    });
+    window.addEventListener('pageshow', () => { leaving = false; });
+
+    if (smoke) {
+      $('start').hidden = true;
+      $('smoke').hidden = false;
+      $('mode').textContent = 'UE 串流 / 管理员验收';
+      $('title').textContent = '候选试玩';
+      $('intro').textContent = '这是独立的候选会话，不会自动切换到稳定版本。';
+      const id = fragment.get('id');
+      const token = fragment.get('token');
+      history.replaceState(null, '', '/play#smoke=1');
+      updateConfirm();
+      if (id && token) begin(id, token);
+      else message('status', '缺少候选会话凭据，请回到构建控制台重新发起。', true);
+    }
+  </script>
+</body>
+</html>

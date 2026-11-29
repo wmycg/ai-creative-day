@@ -63,18 +63,25 @@ function fail(error){
   start.disabled = false;
   start.textContent = '重新加载';
 }
-start.disabled = true;
-const script = document.createElement('script');
-script.src = loader;
-script.onload = () => {start.disabled = false;};
-script.onerror = () => fail('无法加载游戏脚本。');
-document.head.append(script);
-start.addEventListener('click', () => {
+start.addEventListener('click', async () => {
   if(document.body.dataset.unityStatus === 'error'){location.reload();return;}
+  const graphics = document.createElement('canvas').getContext('webgl2');
+  if(typeof WebAssembly !== 'object' || !graphics){
+    fail('当前浏览器无法运行此游戏。请使用支持 WebGL 2 和 WebAssembly 的 Chrome 或 Edge。');
+    return;
+  }
+  graphics.getExtension('WEBGL_lose_context')?.loseContext();
   document.body.dataset.unityStatus = 'loading';
   start.disabled = true;
   status.textContent = '加载中…';
   try {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = loader;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('无法加载游戏脚本。'));
+      document.head.append(script);
+    });
     createUnityInstance(canvas, config, progress => {
       status.textContent = '加载中 ' + Math.round(progress * 100) + '%';
     }).then(() => {

@@ -10,10 +10,13 @@ import unittest
 import zipfile
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from .archive import ArchiveError, extract_project, inspect_project
 from .build import BuildError, asset_headers, smoke_test
 from .server import AdminHandler, GameHandler, Portal
+from .sdk import build_unity_web
 
 
 def project(version='6000.3.2f1', root='Game/', manifest='{"dependencies":{}}', extra=None):
@@ -54,6 +57,45 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaises(ArchiveError) as failure:
                     inspect_project(self.path)
                 self.assertEqual(failure.exception.stage, label)
+
+
+class SDKTests(unittest.TestCase):
+    def test_build_result_and_logs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'original.zip'
+            source.write_bytes(project())
+            output = root / 'result'
+
+            def execute(command, **_kwargs):
+                self.assertEqual(command[command.index('-Version') + 1], '6000.3.2f1')
+                self.assertEqual((output / 'source.zip').read_bytes(), source.read_bytes())
+                (output / 'result.json').write_text('{"ok":true}', encoding='utf-8')
+                (output / 'editor.log').write_text('Fixture build.', encoding='utf-8')
+                with zipfile.ZipFile(output / 'build.zip', 'w') as bundle:
+                    bundle.writestr('index.html', '<canvas></canvas>')
+                return SimpleNamespace(returncode=0)
+
+            settings = dict.fromkeys(('UNITY_VM_NAME', 'UNITY_VM_CHECKPOINT', 'UNITY_VM_CREDENTIAL'), 'fixture')
+            with patch.dict(os.environ, settings), patch('unity_portal.sdk.os.name', 'nt'), \
+                    patch('unity_portal.sdk.subprocess.run', side_effect=execute):
+                result = build_unity_web(source, output)
+            self.assertEqual((result.engine_version, result.entry_point, result.runtime),
+                             ('6000.3.2f1', 'index.html', 'web'))
+            self.assertTrue((result.artifact_dir / result.entry_point).is_file())
+            self.assertEqual([path.name for path in result.logs], ['worker.log', 'editor.log'])
+            self.assertFalse((output / 'source.zip').exists())
+            self.assertFalse((output / 'build.zip').exists())
+
+    def test_version_mismatch_does_not_create_output(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'original.zip'
+            source.write_bytes(project())
+            with self.assertRaises(BuildError) as failure:
+                build_unity_web(source, root / 'result', engine_version='6000.3.3f1')
+            self.assertEqual(failure.exception.stage, 'version')
+            self.assertFalse((root / 'result').exists())
 
 
 class FixtureBuilder:

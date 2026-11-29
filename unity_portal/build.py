@@ -1,21 +1,14 @@
 import functools
-import json
 import mimetypes
 import os
 import shutil
-import subprocess
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from .archive import ArchiveError, extract_web, safe_parts
-
-
-class BuildError(RuntimeError):
-    def __init__(self, stage, message):
-        super().__init__(message)
-        self.stage = stage
+from .archive import ArchiveError, safe_parts
+from .sdk import BuildError, build_artifact
 
 
 def asset_headers(path):
@@ -131,37 +124,7 @@ class UnityWebBuilder:
         self.timeout = timeout
 
     def build(self, project_dir, engine_version, advance):
-        # project_dir is the private job directory; only the VM expands and opens source.zip.
-        advance('worker')
-        missing = [key for key in ('UNITY_VM_NAME', 'UNITY_VM_CHECKPOINT', 'UNITY_VM_CREDENTIAL')
-                   if not os.environ.get(key)]
-        if missing or os.name != 'nt':
-            raise BuildError('worker', 'Windows Hyper-V worker is not configured. Required: ' + ', '.join(missing))
-        script = Path(__file__).with_name('hyperv.ps1')
-        try:
-            with (project_dir / 'worker.log').open('wb') as log:
-                result = subprocess.run(['powershell.exe', '-NoProfile', '-NonInteractive', '-File', str(script),
-                                         '-JobDir', str(project_dir), '-Version', engine_version,
-                                         '-TimeoutSeconds', str(self.timeout)], stdout=log, stderr=subprocess.STDOUT,
-                                        timeout=self.timeout + 900, check=False)
-        except (subprocess.TimeoutExpired, OSError) as error:
-            raise BuildError('worker', f'Hyper-V worker could not finish: {error}') from error
-        if result.returncode:
-            raise BuildError('worker', 'Hyper-V worker failed; see worker.log for details.')
-        try:
-            report = json.loads((project_dir / 'result.json').read_text(encoding='utf-8-sig'))
-            if not isinstance(report, dict) or type(report.get('ok')) is not bool:
-                raise ValueError('Invalid result schema.')
-        except (ValueError, OSError) as error:
-            raise BuildError('worker', f'Missing or invalid worker result: {error}') from error
-        if not report['ok']:
-            stage = report.get('stage')
-            if stage not in ('archive', 'version', 'worker', 'license', 'packages', 'import', 'scenes', 'build', 'artifact'):
-                stage = 'build'
-            raise BuildError(stage, str(report.get('error') or 'Unity build failed. See editor.log.')[:4000])
-        advance('artifact')
-        directory = project_dir / 'web'
-        extract_web(project_dir / 'build.zip', directory)
+        directory = build_artifact(project_dir, engine_version, self.timeout, advance)
         advance('startup')
         smoke_test(directory)
         return directory, 'index.html', 'web'

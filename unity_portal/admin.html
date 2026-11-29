@@ -1,0 +1,656 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unity 发布管理</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #161816;
+    --surface: #1e211e;
+    --field: #111411;
+    --line: #363d36;
+    --control: #606a60;
+    --text: #f1f4ed;
+    --muted: #b0b9ac;
+    --accent: #d1f58a;
+    --warn: #f5d391;
+    --error: #ffaaa0;
+    --mono: ui-monospace, Consolas, monospace;
+    font: 15px/1.55 system-ui, "Microsoft YaHei", sans-serif;
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: var(--bg); color: var(--text); }
+  h1, h2, h3, p, dl, dd { margin: 0; }
+  h1 { font-size: 1.65rem; line-height: 1.25; }
+  h2 { font-size: 1.2rem; }
+  h3 { font-size: 1rem; }
+  button, input { font: inherit; }
+  button, input, a { touch-action: manipulation; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  a { color: var(--accent); text-underline-offset: .2em; }
+  button {
+    min-height: 2.65rem; padding: .4rem .85rem; border: 1px solid var(--control);
+    border-radius: 5px; background: var(--surface); color: var(--text); cursor: pointer;
+  }
+  button:hover:not(:disabled) { background: #2a3029; }
+  button:disabled { opacity: .6; cursor: not-allowed; }
+  .primary { background: var(--accent); color: #1a2411; border-color: var(--accent); font-weight: 700; }
+  .primary:hover:not(:disabled) { background: #e1ffab; }
+  .frame { width: min(100% - 3rem, 93rem); margin-inline: auto; }
+  .bar { border-top: 3px solid var(--accent); border-bottom: 1px solid var(--line); }
+  .bar-inner, .section-head, .actions, .job-top {
+    display: flex; align-items: center; justify-content: space-between; gap: .65rem 1rem; flex-wrap: wrap;
+  }
+  .bar-inner { padding-block: 1.1rem; }
+  .brand { display: grid; gap: .2rem; }
+  .eyebrow, .muted, .message { color: var(--muted); font-size: .86rem; }
+  .mono, .eyebrow, time { font-family: var(--mono); }
+  .eyebrow { color: var(--accent); }
+  .message { overflow-wrap: anywhere; white-space: pre-wrap; }
+  .message[data-tone="error"] { color: var(--error); }
+  .message[data-tone="success"] { color: var(--accent); }
+  main { padding-block: 1.65rem 2.5rem; }
+  .login { max-width: 29rem; padding-block: 1.25rem; border-block: 1px solid var(--line); }
+  .login form { display: grid; gap: .8rem; margin-top: 1rem; }
+  .login button { justify-self: start; }
+  .field { display: grid; gap: .3rem; min-width: 0; }
+  label { font-size: .88rem; font-weight: 650; }
+  input {
+    width: 100%; min-width: 0; min-height: 2.65rem; border: 1px solid var(--control);
+    border-radius: 5px; background: var(--field); color: var(--text); padding: .4rem .65rem;
+  }
+  input[type="file"] { padding: .32rem .45rem; }
+  input::file-selector-button {
+    color: var(--text); background: var(--surface); border: 1px solid var(--control);
+    border-radius: 3px; padding: .25rem .45rem; margin-inline-end: .55rem;
+  }
+  .upload { border-bottom: 1px solid var(--line); padding-bottom: 1.35rem; }
+  .upload form { margin-top: .75rem; }
+  .upload-fields { display: grid; grid-template-columns: minmax(11rem, 1fr) minmax(16rem, 1.55fr) auto; align-items: end; gap: .8rem 1rem; }
+  .upload .message:not(:empty), .login > .message:not(:empty) { margin-top: .65rem; }
+  progress { display: block; inline-size: min(100%, 28rem); margin-top: .7rem; accent-color: var(--accent); }
+  .workspace { display: grid; grid-template-columns: minmax(17rem, 1fr) minmax(0, 1.8fr); gap: 1.5rem; margin-top: 1.4rem; }
+  .workspace > section { min-width: 0; }
+  .section-head { min-height: 2.65rem; margin-bottom: .55rem; }
+  .jobs { list-style: none; margin: .55rem 0 0; padding: 0 .2rem; max-height: 38rem; overflow: auto; scrollbar-gutter: stable; }
+  .jobs li { border-top: 1px solid var(--line); }
+  .jobs li:last-child { border-bottom: 1px solid var(--line); }
+  .job {
+    display: grid; width: 100%; gap: .32rem; text-align: start; padding: .65rem .7rem;
+    border: 0; border-inline-start: 3px solid transparent; border-radius: 0; background: transparent;
+    overflow-wrap: anywhere;
+  }
+  .job[aria-pressed="true"] { border-inline-start-color: var(--accent); background: #262d22; }
+  .job:focus-visible { outline-offset: -2px; }
+  .job-top { justify-content: space-between; }
+  .job-meta { display: flex; flex-wrap: wrap; gap: .15rem .75rem; }
+  .badge { padding: .03rem .4rem; border: 1px solid currentColor; border-radius: 3px; font-size: .77rem; font-weight: 600; }
+  .badge[data-status="failed"] { color: var(--error); }
+  .badge[data-status="running"], .badge[data-status="queued"] { color: var(--warn); }
+  .badge[data-status="published"], .active { color: var(--accent); }
+  .badge[data-status="superseded"] { color: var(--muted); }
+  .detail { padding: .8rem 0 0; border-top: 1px solid var(--line); }
+  .detail dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .6rem 1rem; margin-bottom: .8rem; }
+  .detail dt { color: var(--muted); font-size: .8rem; }
+  .detail dd { overflow-wrap: anywhere; }
+  .detail > .message:not(:empty) { margin-block: .4rem; }
+  .release { padding: .6rem 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+  .release a { display: inline-block; }
+  .log-head { border-top: 1px solid var(--line); padding-top: .55rem; margin-top: .3rem; }
+  pre {
+    height: 19rem; margin: .45rem 0 0; padding: .65rem .8rem; overflow: auto;
+    border: 1px solid var(--line); border-radius: 5px; background: var(--field);
+    color: var(--text); font: .84rem/1.6 var(--mono); tab-size: 4;
+  }
+  @media (max-width: 52rem) {
+    .frame { width: calc(100% - 2rem); }
+    .workspace { grid-template-columns: minmax(0, 1fr); }
+    .jobs { max-height: 16rem; }
+  }
+  @media (max-width: 38rem) {
+    .upload-fields { grid-template-columns: minmax(0, 1fr); }
+    .upload-fields button { justify-self: start; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="frame bar-inner">
+    <div class="brand">
+      <p class="eyebrow">UNITY 6.3 LTS</p>
+      <h1>发布管理</h1>
+    </div>
+    <button id="logout" type="button" hidden>退出登录</button>
+  </div>
+</header>
+<main class="frame">
+  <section id="login-view" class="login" aria-labelledby="login-title">
+    <h2 id="login-title">管理员登录</h2>
+    <form id="login-form" method="post" autocomplete="off">
+      <div class="field">
+        <label for="token">管理员令牌</label>
+        <input id="token" type="password" autocomplete="off" spellcheck="false" required>
+      </div>
+      <button id="login-submit" class="primary" type="submit">登录</button>
+    </form>
+    <p id="login-message" class="message" role="status"></p>
+  </section>
+
+  <div id="console" hidden>
+    <section class="upload" aria-labelledby="upload-title">
+      <div class="section-head">
+        <h2 id="upload-title" tabindex="-1">提交构建</h2>
+        <p id="upload-limit" class="muted"></p>
+      </div>
+      <form id="upload-form" method="post">
+        <div class="upload-fields">
+          <div class="field">
+            <label for="game">游戏标识</label>
+            <input id="game" type="text" placeholder="my-game" minlength="1" maxlength="48" pattern="[a-z0-9][a-z0-9\-]{0,47}" title="1 至 48 个小写字母、数字或连字符，以字母或数字开头" spellcheck="false" autocapitalize="off" required>
+          </div>
+          <div class="field">
+            <label for="archive">构建 ZIP</label>
+            <input id="archive" type="file" accept=".zip,application/zip" aria-describedby="upload-limit" required>
+          </div>
+          <button id="upload-submit" type="submit" class="primary">上传并构建</button>
+        </div>
+        <progress id="upload-progress" max="100" aria-label="ZIP 上传进度" hidden></progress>
+      </form>
+      <p id="upload-message" class="message" role="status"></p>
+    </section>
+
+    <div class="workspace">
+      <section aria-labelledby="jobs-title">
+        <div class="section-head">
+          <div>
+            <h2 id="jobs-title">构建记录</h2>
+            <p id="jobs-summary" class="muted"></p>
+          </div>
+          <button id="refresh" type="button">刷新</button>
+        </div>
+        <p id="jobs-message" class="message" role="status"></p>
+        <ul id="jobs" class="jobs" aria-labelledby="jobs-title"></ul>
+      </section>
+
+      <section aria-labelledby="detail-title">
+        <div class="section-head">
+          <div>
+            <h2 id="detail-title">任务详情</h2>
+            <p id="detail-game" class="muted mono"></p>
+          </div>
+          <span id="detail-status" class="badge" hidden></span>
+        </div>
+        <p id="detail-empty" class="muted">暂无可查看的任务。</p>
+        <div id="detail" class="detail" hidden>
+          <dl>
+            <div><dt>任务编号</dt><dd id="detail-id" class="mono"></dd></div>
+            <div><dt>版本</dt><dd id="detail-version" class="mono"></dd></div>
+            <div><dt>最近阶段</dt><dd id="detail-stage"></dd></div>
+            <div><dt>提交时间</dt><dd><time id="detail-time"></time></dd></div>
+            <div><dt>上传文件</dt><dd id="detail-name" class="mono"></dd></div>
+          </dl>
+          <p id="detail-error" class="message" data-tone="error"></p>
+          <div id="release" class="release" hidden>
+            <p id="release-state"></p>
+            <a id="play-url" target="_blank" rel="noopener noreferrer" aria-label="打开稳定游玩链接（新窗口）" hidden></a>
+          </div>
+          <div class="section-head log-head">
+            <h3 id="log-title">构建日志 <span class="muted">· 末尾</span></h3>
+            <button id="log-download" type="button">下载完整日志</button>
+          </div>
+          <p id="log-message" class="message" role="status"></p>
+          <pre id="log" tabindex="0" aria-labelledby="log-title"></pre>
+        </div>
+      </section>
+    </div>
+  </div>
+</main>
+<script nonce="{{SCRIPT_NONCE}}">
+'use strict';
+
+const $ = (id) => document.getElementById(id);
+const endpoint = '/api/jobs';
+const statusText = new Map(Object.entries({
+  queued: '排队中', running: '构建中', published: '已发布', superseded: '已被替代', failed: '失败'
+}));
+const stageText = new Map(Object.entries({
+  archive: '压缩包校验', version: '版本校验', queued: '排队', worker: '构建进程', license: '许可证',
+  packages: '依赖包', import: '项目导入', scenes: '场景检查', build: 'Unity 构建', artifact: '产物检查',
+  startup: '启动验证', publish: '发布', published: '发布完成'
+}));
+const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium', hour12: false });
+let token = '';
+let session = 0;
+let jobs = [];
+let maxUploadMiB = 0;
+let selectedId = null;
+let listSequence = 0;
+let logRequest = null;
+let uploadRequest = null;
+let pollTimer = null;
+let rows = new Map();
+
+function message(id, text = '', tone = '') {
+  const node = $(id);
+  if (node.textContent !== text || node.dataset.tone !== tone) {
+    node.dataset.tone = tone;
+    node.textContent = text;
+  }
+}
+
+function apiOptions(bearer, signal) {
+  return { headers: { Authorization: `Bearer ${bearer}` }, cache: 'no-store', redirect: 'error', signal };
+}
+
+function logUrl(id) {
+  return `${endpoint}/${encodeURIComponent(id)}/log`;
+}
+
+function isUnauthorized(status) {
+  return status === 401 || status === 403;
+}
+
+async function errorText(response, fallback) {
+  try {
+    const data = await response.json();
+    return typeof data?.error === 'string' && data.error ? data.error : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function signOut(text = '') {
+  session += 1;
+  token = '';
+  clearTimeout(pollTimer);
+  logRequest?.abort();
+  uploadRequest?.abort();
+  logRequest = null;
+  uploadRequest = null;
+  jobs = [];
+  selectedId = null;
+  rows.clear();
+  $('jobs').replaceChildren();
+  $('log').textContent = '';
+  $('upload-form').reset();
+  $('upload-progress').hidden = true;
+  $('upload-submit').disabled = false;
+  $('log-download').disabled = false;
+  $('refresh').disabled = false;
+  message('upload-message');
+  message('jobs-message');
+  message('log-message');
+  renderDetails();
+  $('console').hidden = true;
+  $('logout').hidden = true;
+  $('login-view').hidden = false;
+  $('token').value = '';
+  message('login-message', text, text ? 'error' : '');
+  $('token').focus();
+}
+
+function checkSession(response) {
+  if (!isUnauthorized(response.status)) return true;
+  signOut('管理员令牌已失效或没有访问权限，请重新登录。');
+  return false;
+}
+
+function dateLabel(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? value : dateFormat.format(date);
+}
+
+function stageLabel(job) {
+  const stage = stageText.get(job.stage) || job.stage || '未知';
+  return job.status === 'failed' ? `失败阶段：${stage}` : stage;
+}
+
+function orderJobs(items) {
+  return [...items].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+}
+
+function isActive(job) {
+  return job.activeBuildId != null && job.id === job.activeBuildId;
+}
+
+function safePlayUrl(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value, location.href);
+    return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password ? url : null;
+  } catch {
+    return null;
+  }
+}
+
+function element(tag, className) {
+  const node = document.createElement(tag);
+  node.className = className;
+  return node;
+}
+
+function makeRow(id) {
+  const item = element('li', '');
+  const button = element('button', 'job');
+  const top = element('span', 'job-top');
+  const name = element('strong', 'mono');
+  const badge = element('span', 'badge');
+  const meta = element('span', 'job-meta muted');
+  const version = element('span', 'mono');
+  const time = element('time', '');
+  const note = element('span', 'muted');
+  button.type = 'button';
+  button.addEventListener('click', () => selectJob(id));
+  top.append(name, badge);
+  meta.append(version, time);
+  button.append(top, meta, note);
+  item.append(button);
+  return { item, button, name, badge, version, time, note, signature: '' };
+}
+
+function renderJobs() {
+  const list = $('jobs');
+  const nextRows = new Map();
+  const activeCount = jobs.filter((job) => job.status === 'queued' || job.status === 'running').length;
+  $('jobs-summary').textContent = `${jobs.length} 条记录 · ${activeCount} 个待完成`;
+  for (const job of jobs) {
+    const row = rows.get(job.id) || makeRow(job.id);
+    const signature = JSON.stringify([job.game, job.name, job.status, job.version, job.createdAt, job.stage, job.activeBuildId]);
+    row.button.setAttribute('aria-pressed', String(job.id === selectedId));
+    if (row.signature !== signature) {
+      row.name.textContent = job.game;
+      row.badge.textContent = statusText.get(job.status) || job.status;
+      row.badge.dataset.status = job.status;
+      row.version.textContent = job.version ?? '未识别版本';
+      row.time.dateTime = job.createdAt;
+      row.time.textContent = dateLabel(job.createdAt);
+      row.note.textContent = isActive(job) ? `当前生效 · ${job.name}` : job.status === 'failed' ? stageLabel(job) : job.name;
+      row.note.classList.toggle('active', isActive(job));
+      row.signature = signature;
+    }
+    nextRows.set(job.id, row);
+  }
+  for (const [id, row] of rows) {
+    if (!nextRows.has(id)) row.item.remove();
+  }
+  let position = list.firstElementChild;
+  for (const row of nextRows.values()) {
+    if (row.item === position) position = position.nextElementSibling;
+    else list.insertBefore(row.item, position);
+  }
+  rows = nextRows;
+}
+
+function renderDetails() {
+  const job = jobs.find((item) => item.id === selectedId);
+  $('detail').hidden = !job;
+  $('detail-empty').hidden = Boolean(job);
+  $('detail-status').hidden = !job;
+  $('detail-game').textContent = job ? job.game : '';
+  if (!job) {
+    $('play-url').removeAttribute('href');
+    $('play-url').textContent = '';
+    return;
+  }
+  $('detail-status').textContent = statusText.get(job.status) || job.status;
+  $('detail-status').dataset.status = job.status;
+  $('detail-id').textContent = job.id;
+  $('detail-name').textContent = job.name;
+  $('detail-version').textContent = job.version ?? '未识别版本';
+  $('detail-stage').textContent = stageLabel(job);
+  $('detail-stage').classList.toggle('message', job.status === 'failed');
+  $('detail-stage').dataset.tone = job.status === 'failed' ? 'error' : '';
+  $('detail-time').dateTime = job.createdAt;
+  $('detail-time').textContent = dateLabel(job.createdAt);
+  message('detail-error', job.error || '', 'error');
+
+  const gameJobs = jobs.filter((item) => item.game === job.game);
+  const activeId = job.activeBuildId ?? gameJobs.find((item) => item.activeBuildId != null)?.activeBuildId;
+  const active = activeId != null ? gameJobs.find((item) => item.id === activeId) : null;
+  const hasRelease = activeId != null || gameJobs.some((item) => item.status === 'published' || item.status === 'superseded');
+  const playUrl = hasRelease ? safePlayUrl(job.playUrl) : null;
+  $('release').hidden = !hasRelease;
+  if (hasRelease) {
+    const target = active ? (active.version ?? active.id) : activeId;
+    $('release-state').textContent = activeId == null ? '该游戏已有发布记录' : activeId === job.id
+      ? '当前生效：所选任务' : `当前生效：${target}（非所选任务）`;
+  }
+  const link = $('play-url');
+  link.hidden = !playUrl;
+  if (playUrl) {
+    link.href = playUrl.href;
+    link.textContent = job.playUrl;
+  } else {
+    link.removeAttribute('href');
+    link.textContent = '';
+  }
+}
+
+function clearLog(showLoading) {
+  logRequest?.abort();
+  logRequest = null;
+  $('log').textContent = '';
+  $('log').scrollTop = 0;
+  $('log-download').disabled = false;
+  message('log-message', showLoading ? '正在读取日志…' : '');
+}
+
+function selectJob(id) {
+  if (selectedId === id) return;
+  selectedId = id;
+  clearLog(true);
+  renderJobs();
+  renderDetails();
+  void refreshLog();
+}
+
+function displayJobs(items, limit, preferredId = selectedId) {
+  jobs = orderJobs(items);
+  maxUploadMiB = limit;
+  $('upload-limit').textContent = `ZIP 上限：${limit} MiB`;
+  const previous = selectedId;
+  selectedId = jobs.some((job) => job.id === preferredId) ? preferredId : (jobs[0]?.id ?? null);
+  if (previous !== selectedId) clearLog(selectedId !== null);
+  renderJobs();
+  renderDetails();
+  message('jobs-message', jobs.length ? '' : '暂无构建记录。');
+  if (previous !== selectedId) void refreshLog();
+}
+
+async function refreshJobs() {
+  const current = session;
+  const sequence = ++listSequence;
+  const isCurrent = () => current === session && sequence === listSequence;
+  try {
+    const response = await fetch(endpoint, apiOptions(token));
+    if (current !== session || !checkSession(response) || !isCurrent()) return;
+    if (!response.ok) throw new Error(await errorText(response, `读取构建记录失败（HTTP ${response.status}）。`));
+    const data = await response.json();
+    if (isCurrent()) displayJobs(data.jobs, data.maxUploadMiB);
+  } catch (error) {
+    if (isCurrent()) message('jobs-message', `未能刷新构建记录：${error.message}`, 'error');
+  }
+}
+
+async function refreshLog() {
+  if (!token || selectedId === null || logRequest) return;
+  const current = session;
+  const id = selectedId;
+  const request = new AbortController();
+  logRequest = request;
+  const isCurrent = () => current === session && logRequest === request;
+  try {
+    const response = await fetch(logUrl(id), apiOptions(token, request.signal));
+    if (!isCurrent() || !checkSession(response)) return;
+    if (response.status === 404) {
+      message('log-message', '此任务暂无可读取的日志。');
+      return;
+    }
+    if (!response.ok) throw new Error(await errorText(response, `读取日志失败（HTTP ${response.status}）。`));
+    const text = await response.text();
+    if (!isCurrent()) return;
+    const log = $('log');
+    if (log.textContent !== text) {
+      const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight <= 16;
+      const previousTop = log.scrollTop;
+      const previousLeft = log.scrollLeft;
+      log.textContent = text;
+      log.scrollTop = atEnd ? log.scrollHeight : previousTop;
+      log.scrollLeft = previousLeft;
+    }
+    message('log-message', text ? '' : '日志为空。');
+  } catch (error) {
+    if (isCurrent()) message('log-message', `未能刷新日志：${error.message}`, 'error');
+  } finally {
+    if (logRequest === request) logRequest = null;
+  }
+}
+
+function schedulePoll() {
+  clearTimeout(pollTimer);
+  if (!token) return;
+  const current = session;
+  pollTimer = setTimeout(async () => {
+    await Promise.all([refreshJobs(), refreshLog()]);
+    if (current === session) schedulePoll();
+  }, jobs.some((job) => job.status === 'queued' || job.status === 'running') ? 4000 : 12000);
+}
+
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const bearer = $('token').value.trim();
+  if (!bearer) {
+    message('login-message', '请输入管理员令牌。', 'error');
+    $('token').focus();
+    return;
+  }
+  $('login-submit').disabled = true;
+  message('login-message', '正在验证令牌…');
+  try {
+    const response = await fetch(endpoint, apiOptions(bearer));
+    if (!response.ok) {
+      throw new Error(isUnauthorized(response.status) ? '令牌无效或没有访问权限。'
+        : await errorText(response, `登录失败（HTTP ${response.status}）。`));
+    }
+    const data = await response.json();
+    token = bearer;
+    session += 1;
+    $('token').value = '';
+    message('login-message');
+    $('login-view').hidden = true;
+    $('logout').hidden = false;
+    $('console').hidden = false;
+    displayJobs(data.jobs, data.maxUploadMiB);
+    schedulePoll();
+    $('upload-title').focus();
+  } catch (error) {
+    message('login-message', error.message, 'error');
+    $('token').focus();
+  } finally {
+    $('login-submit').disabled = false;
+  }
+});
+
+$('logout').addEventListener('click', () => signOut());
+$('refresh').addEventListener('click', async () => {
+  const current = session;
+  message('jobs-message', '正在刷新构建记录…');
+  await Promise.all([refreshJobs(), refreshLog()]);
+  if (current === session) schedulePoll();
+});
+
+$('upload-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (uploadRequest || !token) return;
+  const game = $('game').value;
+  const file = $('archive').files[0];
+  if (!/^[a-z0-9][a-z0-9-]{0,47}$/.test(game) || !file || !/\.zip$/i.test(file.name)) {
+    message('upload-message', '请输入有效的游戏标识并选择 ZIP 文件。', 'error');
+    return;
+  }
+  if (file.size > maxUploadMiB * 1024 * 1024) {
+    message('upload-message', `文件超过 ${maxUploadMiB} MiB 上传上限。`, 'error');
+    return;
+  }
+  const request = new XMLHttpRequest();
+  const progress = $('upload-progress');
+  const query = new URLSearchParams({ game, name: file.name });
+  uploadRequest = request;
+  $('upload-submit').disabled = true;
+  progress.removeAttribute('value');
+  progress.hidden = false;
+  message('upload-message', '正在上传 ZIP…');
+  const isCurrent = () => uploadRequest === request;
+  function finish() {
+    if (!isCurrent()) return;
+    uploadRequest = null;
+    $('upload-submit').disabled = false;
+    progress.hidden = true;
+  }
+  request.upload.addEventListener('progress', (event) => {
+    if (isCurrent() && event.lengthComputable && event.total > 0) progress.value = event.loaded / event.total * 100;
+  });
+  request.upload.addEventListener('load', () => {
+    if (isCurrent()) message('upload-message', 'ZIP 已传输，等待服务器校验…');
+  });
+  request.addEventListener('load', () => {
+    if (!isCurrent() || !checkSession(request)) return;
+    const data = request.response;
+    finish();
+    if ((request.status === 202 || request.status === 422) && data?.job) {
+      listSequence += 1;
+      if ($('archive').files[0] === file) $('archive').value = '';
+      displayJobs([data.job, ...jobs.filter((job) => job.id !== data.job.id)], maxUploadMiB, data.job.id);
+      if (request.status === 202) message('upload-message', '已提交构建。', 'success');
+      else message('upload-message', data.error || 'ZIP 或版本校验失败，已记录此任务。', 'error');
+      schedulePoll();
+    } else {
+      message('upload-message', data?.error || `上传失败（HTTP ${request.status}）。`, 'error');
+    }
+  });
+  request.addEventListener('error', () => {
+    if (!isCurrent()) return;
+    finish();
+    message('upload-message', '上传连接中断。请先刷新构建记录，确认任务是否已提交。', 'error');
+  });
+  request.open('POST', `${endpoint}?${query}`);
+  request.responseType = 'json';
+  request.setRequestHeader('Content-Type', 'application/zip');
+  request.setRequestHeader('Authorization', `Bearer ${token}`);
+  request.send(file);
+});
+
+$('log-download').addEventListener('click', async () => {
+  const id = selectedId;
+  const current = session;
+  if (id === null || !token) return;
+  const button = $('log-download');
+  const isCurrent = () => current === session && id === selectedId;
+  button.disabled = true;
+  try {
+    const response = await fetch(`${logUrl(id)}?download=1`, apiOptions(token));
+    if (current !== session || !checkSession(response) || !isCurrent()) return;
+    if (!response.ok) throw new Error(await errorText(response, `下载失败（HTTP ${response.status}）。`));
+    const blob = await response.blob();
+    if (!isCurrent()) return;
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = `unity-${String(id).replace(/[^a-zA-Z0-9_-]/g, '_')}.log`;
+    anchor.hidden = true;
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  } catch (error) {
+    if (isCurrent()) message('log-message', error.message, 'error');
+  } finally {
+    if (isCurrent()) button.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

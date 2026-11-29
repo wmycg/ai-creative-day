@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Unity 网页试玩</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#111516;color:#e8edeb;font:16px/1.5 system-ui,sans-serif}
+main{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:100dvh}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 20px;border-bottom:1px solid #33403e;flex-wrap:wrap}
+h1{margin:0;font-size:16px}
+button{border:1px solid #55625e;border-radius:6px;background:#202825;color:inherit;padding:8px 12px;font:inherit;cursor:pointer}
+button:focus-visible,canvas:focus-visible{outline:2px solid #bce77e;outline-offset:2px}
+button:disabled{opacity:.55;cursor:default}
+#stage{position:relative;display:grid;place-items:center;min-height:300px;background:#090c0e;overflow:hidden}
+#unity-canvas{width:100%;height:100%;min-height:300px;max-height:calc(100dvh - 90px);display:block}
+#stage:fullscreen #unity-canvas{max-height:none}
+#controls{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;text-align:center;padding:24px;background:#090c0e}
+#start-game{color:#161d12;background:#bce77e;border-color:#bce77e;font-weight:700}
+#unity-status{max-width:38rem;overflow-wrap:anywhere;margin:12px 0 0;color:#b4c1bc}
+body[data-unity-status="ready"] #controls{display:none}
+body[data-unity-status="loading"] #controls{opacity:.93}
+</style>
+</head>
+<body data-unity-status="idle">
+<main>
+<header><h1>Unity 网页试玩</h1><button type="button" id="fullscreen" disabled>全屏</button></header>
+<div id="stage">
+<canvas id="unity-canvas" width="{{{ WIDTH }}}" height="{{{ HEIGHT }}}" tabindex="0" aria-label="Unity 游戏画面"></canvas>
+<div id="controls">
+<button type="button" id="start-game">开始试玩</button>
+<p id="unity-status" role="status" aria-live="polite"></p>
+</div>
+</div>
+</main>
+<script>
+const canvas = document.querySelector('#unity-canvas');
+const start = document.querySelector('#start-game');
+const status = document.querySelector('#unity-status');
+const fullscreen = document.querySelector('#fullscreen');
+const loader = 'Build/' + {{{ JSON.stringify(LOADER_FILENAME) }}};
+const config = {
+  dataUrl: 'Build/' + {{{ JSON.stringify(DATA_FILENAME) }}},
+  frameworkUrl: 'Build/' + {{{ JSON.stringify(FRAMEWORK_FILENAME) }}},
+#if CODE_FILENAME
+  codeUrl: 'Build/' + {{{ JSON.stringify(CODE_FILENAME) }}},
+#endif
+#if MEMORY_FILENAME
+  memoryUrl: 'Build/' + {{{ JSON.stringify(MEMORY_FILENAME) }}},
+#endif
+#if SYMBOLS_FILENAME
+  symbolsUrl: 'Build/' + {{{ JSON.stringify(SYMBOLS_FILENAME) }}},
+#endif
+  streamingAssetsUrl: 'StreamingAssets',
+  companyName: {{{ JSON.stringify(COMPANY_NAME).replace(/</g, '\\u003c') }}},
+  productName: {{{ JSON.stringify(PRODUCT_NAME).replace(/</g, '\\u003c') }}},
+  productVersion: {{{ JSON.stringify(PRODUCT_VERSION).replace(/</g, '\\u003c') }}},
+};
+function fail(error){
+  document.body.dataset.unityStatus = 'error';
+  status.textContent = '启动失败：' + String(error?.message ?? error);
+  start.disabled = false;
+  start.textContent = '重新加载';
+}
+start.addEventListener('click', async () => {
+  if(document.body.dataset.unityStatus === 'error'){location.reload();return;}
+  const graphics = document.createElement('canvas').getContext('webgl2');
+  if(typeof WebAssembly !== 'object' || !graphics){
+    fail('当前浏览器无法运行此游戏。请使用支持 WebGL 2 和 WebAssembly 的 Chrome 或 Edge。');
+    return;
+  }
+  graphics.getExtension('WEBGL_lose_context')?.loseContext();
+  document.body.dataset.unityStatus = 'loading';
+  start.disabled = true;
+  status.textContent = '加载中…';
+  try {
+    await new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = loader;
+      script.onload = resolve;
+      script.onerror = () => reject(new Error('无法加载游戏脚本。'));
+      document.head.append(script);
+    });
+    createUnityInstance(canvas, config, progress => {
+      status.textContent = '加载中 ' + Math.round(progress * 100) + '%';
+    }).then(() => {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if(document.body.dataset.unityStatus !== 'loading') return;
+        document.body.dataset.unityStatus = 'ready';
+        fullscreen.disabled = !document.fullscreenEnabled;
+        canvas.focus({preventScroll:true});
+      }));
+    }).catch(fail);
+  } catch(error){ fail(error); }
+});
+fullscreen.addEventListener('click', () => {
+  const stage = document.querySelector('#stage');
+  stage.requestFullscreen().then(() => canvas.focus({preventScroll:true})).catch(console.warn);
+});
+window.addEventListener('error', event => {
+  if(document.body.dataset.unityStatus === 'loading') fail(event.message || '运行时异常');
+});
+</script>
+</body>
+</html>

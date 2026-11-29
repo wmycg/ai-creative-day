@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "unity-site-sdk"
+version = "0.1.0"
+description = "Server-side client for remote Unity Web builds"
+requires-python = ">=3.10"
+
+[tool.setuptools]
+packages = ["unity_site_sdk"]

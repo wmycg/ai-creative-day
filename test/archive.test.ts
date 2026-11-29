@@ -18,7 +18,7 @@ test("extracts a nested Godot project archive", async (t) => {
   });
 
   await extractProjectArchive(archive, destination, limits);
-  assert.match(await readFile(join(destination, "Game", "project.godot"), "utf8"), /Test Game/);
+  assert.match(await readFile(join(destination, "Game", "project.godot"), "utf8"), /Source Project/);
 });
 
 test("rejects path traversal entries without writing outside the workspace", async (t) => {

@@ -7,7 +7,7 @@ import { createServer } from "../src/server.js";
 import type { EngineBuildAdapter, EngineBuildContext } from "@ai-creative-day/engine-sdk";
 import { UnrealSessionManager } from "../src/unreal/session-manager.js";
 import type { UnrealProcessLauncher } from "../src/unreal/session-types.js";
-import { FakeGodotExporter, VALID_PROJECT, createZip, tempDirectory } from "./helpers.js";
+import { createZip, godotWebEntries, tempDirectory } from "./helpers.js";
 
 const authorization = { authorization: "Bearer platform-admin" };
 
@@ -97,7 +97,6 @@ test("unified upload dispatches all engines and serves Web and Pixel Streaming e
   const app = await createServer({
     dataDir: join(root, "data"),
     adminToken: "platform-admin",
-    exporter: new FakeGodotExporter(),
     unityAdapter,
     unrealAdapter,
     unrealSessionManager: sessions,
@@ -108,7 +107,7 @@ test("unified upload dispatches all engines and serves Web and Pixel Streaming e
   const godotArchive = join(root, "godot.zip");
   const unityArchive = join(root, "unity.zip");
   const unrealArchive = join(root, "unreal.zip");
-  await createZip(godotArchive, { "Game/project.godot": VALID_PROJECT });
+  await createZip(godotArchive, godotWebEntries());
   await createZip(unityArchive, {
     "Game/ProjectSettings/ProjectVersion.txt": "m_EditorVersion: 6000.3.0f1",
     "Game/ProjectSettings/ProjectSettings.asset": "productName: Unity Demo",

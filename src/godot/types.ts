@@ -1,18 +1,9 @@
-import type {
-  EngineBuildAdapter,
-  EngineBuildContext,
-  EngineBuildResult,
-} from "@ai-creative-day/engine-sdk";
-
-export const SUPPORTED_GODOT_VERSION = "4.7.2";
-export const GODOT_WEB_PRESET = "Web";
+export const GODOT_PACKAGE_MODE = "prebuilt-web";
 
 export type BuildStage =
   | "upload"
   | "validation"
   | "prepare"
-  | "engine"
-  | "export"
   | "verify"
   | "publish"
   | "complete";
@@ -46,16 +37,6 @@ export interface GodotProjectRecord {
   createdAt: string;
   currentBuildId: string | null;
   latestBuildId: string | null;
-}
-
-export interface GodotBuildContext extends EngineBuildContext {}
-
-export interface GodotBuildResult extends EngineBuildResult {
-  runtime: "web";
-}
-
-export interface GodotBuildAdapter extends EngineBuildAdapter {
-  build(context: GodotBuildContext): Promise<GodotBuildResult>;
 }
 
 export class GodotBuildError extends Error {

@@ -3,18 +3,19 @@ export function renderAdminPage(): string {
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>原工程试玩平台 · 管理后台</title>
+<title>网页试玩平台 · 管理后台</title>
 <style>
 :root{color-scheme:dark;font:15px/1.55 system-ui,sans-serif}*{box-sizing:border-box}body{margin:0;background:#0b1020;color:#e9efff}header{padding:24px 5vw;background:#111a30;border-bottom:1px solid #263453}main{max-width:1100px;margin:30px auto;padding:0 24px}section{background:#131d33;border:1px solid #283858;border-radius:12px;padding:22px;margin-bottom:22px}label{display:block;margin:12px 0 5px;color:#aebbd6}input,select,button{font:inherit;border-radius:7px;border:1px solid #3a4c70;padding:10px;background:#0d1629;color:#fff}input,select{width:100%}button{background:#77a7ff;color:#081326;border:0;font-weight:700;cursor:pointer;margin-top:16px}button:disabled{opacity:.5}.project{border-top:1px solid #2b3b5b;padding:18px 0}.project h3{margin:0 0 6px}.muted{color:#9dabc7}.badge{display:inline-block;padding:2px 8px;border-radius:99px;background:#243555;margin-right:8px}.failed{color:#ff9c9c}.succeeded{color:#8ee6b0}a{color:#9dbdff}pre{white-space:pre-wrap;max-height:420px;overflow:auto;background:#080d18;padding:16px;border-radius:8px}#status{min-height:24px;color:#b9c8e8}.row{display:grid;grid-template-columns:1fr 1fr;gap:16px}@media(max-width:700px){.row{grid-template-columns:1fr}}
 </style>
 </head>
-<body><header><h1>原工程试玩平台</h1><span class="muted">Unity Web · Godot Web · Unreal Pixel Streaming 2</span></header>
+<body><header><h1>网页试玩平台</h1><span class="muted">Unity Web · Godot Web · Unreal Pixel Streaming 2</span></header>
 <main>
-<section><h2>上传原工程 ZIP</h2>
+<section><h2>上传游戏 ZIP</h2>
+<p class="muted">Godot 上传本地导出的 Web 游戏包；Unity / Unreal 上传原工程。</p>
 <label>管理员密钥</label><input id="token" type="password" autocomplete="off" placeholder="ADMIN_TOKEN">
 <label>ZIP 文件</label><input id="file" type="file" accept=".zip,application/zip">
 <div class="row"><div><label>已有工程 ID（留空则创建工程）</label><input id="projectId" placeholder="填写后上传新版本"></div><div><label>已有工程引擎</label><select id="engine"><option value="godot">Godot</option><option value="unity">Unity</option><option value="unreal">Unreal</option></select></div></div>
-<button id="upload">上传并构建</button><div id="status" role="status"></div></section>
+<button id="upload">上传并处理</button><div id="status" role="status"></div></section>
 <section><h2>工程与构建</h2><button id="refresh">刷新</button><div id="projects"></div></section>
 <section><h2>构建日志</h2><pre id="log">选择下方构建任务查看日志。</pre></section>
 </main>

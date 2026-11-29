@@ -13,7 +13,7 @@
     "build": "npm run build:sdk && tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "typecheck": "npm run build:sdk && tsc --noEmit -p tsconfig.json",
-    "test": "npm run build:sdk && tsx --test test/archive.test.ts test/detect.test.ts test/project.test.ts test/exporter.test.ts test/unity.test.ts test/unreal-builder.test.ts test/unreal-session.test.ts test/service.test.ts test/engine-service.test.ts test/server.test.ts test/platform.test.ts"
+    "test": "npm run build:sdk && tsx --test test/archive.test.ts test/detect.test.ts test/godot-web-sdk.test.ts test/unity.test.ts test/unreal-builder.test.ts test/unreal-session.test.ts test/service.test.ts test/engine-service.test.ts test/server.test.ts test/platform.test.ts"
   },
   "dependencies": {
     "@ai-creative-day/engine-sdk": "0.1.0",

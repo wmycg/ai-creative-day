@@ -19,13 +19,7 @@ import {
   type RuntimeKind,
 } from "@ai-creative-day/engine-sdk";
 import { GodotBuildService } from "./godot/service.js";
-import {
-  SUPPORTED_GODOT_VERSION,
-  GodotBuildError,
-  type GodotBuildAdapter,
-  type GodotBuildRecord,
-  type GodotProjectRecord,
-} from "./godot/types.js";
+import { GODOT_PACKAGE_MODE, GodotBuildError } from "./godot/types.js";
 import { UnityWebBuilder, verifyUnityWebArtifacts } from "./unity/builder.js";
 import { SUPPORTED_UNITY_VERSION, UnityProjectInspector } from "./unity/project.js";
 import { UnrealWin64Builder, verifyUnrealWin64Artifacts } from "./unreal/builder.js";
@@ -42,7 +36,6 @@ export interface ServerOptions {
   adminToken: string;
   gameOrigin?: string;
   maxUploadBytes?: number;
-  exporter?: GodotBuildAdapter;
   unityAdapter?: EngineBuildAdapter;
   unrealAdapter?: EngineBuildAdapter;
   unrealNodes?: UnrealGpuNode[];
@@ -115,7 +108,7 @@ function sessionToken(request: FastifyRequest): string {
 export async function createServer(options: ServerOptions) {
   if (!options.adminToken) throw new Error("ADMIN_TOKEN 不能为空");
   const app = Fastify({ logger: options.logger ?? true });
-  const godot = new GodotBuildService({ dataDir: options.dataDir, exporter: options.exporter });
+  const godot = new GodotBuildService({ dataDir: options.dataDir });
   const unity = new EngineBuildService({
     engine: "unity",
     engineVersion: SUPPORTED_UNITY_VERSION,
@@ -230,7 +223,7 @@ export async function createServer(options: ServerOptions) {
   app.get("/health", async () => ({
     ok: true,
     engines: {
-      godot: SUPPORTED_GODOT_VERSION,
+      godot: GODOT_PACKAGE_MODE,
       unity: SUPPORTED_UNITY_VERSION,
       unreal: SUPPORTED_UNREAL_VERSION,
     },

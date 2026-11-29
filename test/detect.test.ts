@@ -3,12 +3,12 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
 import { detectArchiveEngine } from "../src/build/detect.js";
-import { createZip, tempDirectory, VALID_PROJECT } from "./helpers.js";
+import { createZip, godotWebEntries, tempDirectory, VALID_PROJECT } from "./helpers.js";
 
-test("detects each supported original project archive", async (t) => {
+test("detects Godot Web packages and Unity/Unreal original projects", async (t) => {
   const root = await tempDirectory(t);
   const cases = [
-    { engine: "godot", entries: { "Game/project.godot": VALID_PROJECT } },
+    { engine: "godot", entries: godotWebEntries() },
     {
       engine: "unity",
       entries: {

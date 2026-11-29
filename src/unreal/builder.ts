@@ -10,7 +10,7 @@ import {
   runCommand,
   type CommandOptions,
   type CommandRunner,
-} from "../godot/exporter.js";
+} from "../build/process.js";
 import { enablePixelStreaming2, SUPPORTED_UNREAL_VERSION } from "./project.js";
 
 export interface UnrealWin64BuilderOptions {

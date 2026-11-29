@@ -1,22 +1,18 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync } from "node:fs";
+import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
 import {
-  cp,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { basename, dirname, join, relative } from "node:path";
+  GodotWebPackageError,
+  compressWebPackage,
+  inspectGodotWebPackage,
+  verifyGodotWebPackage,
+} from "@ai-creative-day/engine-sdk";
 import { extractProjectArchive, type ArchiveLimits } from "./archive.js";
-import { GodotWebExporter, compressWebArtifacts, verifyWebArtifacts } from "./exporter.js";
-import { inspectGodotProject } from "./project.js";
 import {
-  SUPPORTED_GODOT_VERSION,
+  GODOT_PACKAGE_MODE,
   GodotBuildError,
   type BuildStage,
-  type GodotBuildAdapter,
   type GodotBuildRecord,
   type GodotProjectRecord,
 } from "./types.js";
@@ -29,8 +25,6 @@ interface ServiceState {
 
 export interface GodotBuildServiceOptions {
   dataDir: string;
-  exporter?: GodotBuildAdapter;
-  buildTimeoutMs?: number;
   archiveLimits?: ArchiveLimits;
 }
 
@@ -44,19 +38,17 @@ const EMPTY_STATE: ServiceState = { version: 1, projects: {}, builds: {} };
 
 function safeFilename(filename: string): string {
   const normalized = filename.replaceAll("\\", "/").split("/").pop()?.trim();
-  return (normalized || "project.zip").slice(0, 240);
+  return (normalized || "game.zip").slice(0, 240);
 }
 
 function projectNameFromFilename(filename: string): string {
-  return basename(filename, ".zip").trim().slice(0, 120) || "Godot Project";
+  return basename(filename, ".zip").trim().slice(0, 120) || "Godot Web Game";
 }
 
 export class GodotBuildService {
   readonly releasesRoot: string;
   readonly incomingRoot: string;
 
-  private readonly exporter: GodotBuildAdapter;
-  private readonly buildTimeoutMs: number;
   private readonly archiveLimits: ArchiveLimits;
   private readonly uploadsRoot: string;
   private readonly workRoot: string;
@@ -69,8 +61,6 @@ export class GodotBuildService {
   private readonly idleWaiters = new Set<() => void>();
 
   constructor(private readonly options: GodotBuildServiceOptions) {
-    this.exporter = options.exporter ?? new GodotWebExporter();
-    this.buildTimeoutMs = options.buildTimeoutMs ?? 20 * 60 * 1_000;
     this.archiveLimits = options.archiveLimits ?? {
       maxEntries: 30_000,
       maxExtractedBytes: 4 * 1024 * 1024 * 1024,
@@ -105,9 +95,9 @@ export class GodotBuildService {
       build.finishedAt = new Date().toISOString();
       build.error = {
         code: "WORKER_RESTARTED",
-        message: "构建工作节点重启，任务已停止；已发布版本不受影响",
+        message: "发布工作节点重启，任务已停止；已发布版本不受影响",
       };
-      this.appendLog(build.id, "\nBuild interrupted by worker restart.\n");
+      this.appendLog(build.id, "\nPackage publishing interrupted by worker restart.\n");
       recovered = true;
     }
     if (recovered) await this.persist();
@@ -119,15 +109,13 @@ export class GodotBuildService {
   }> {
     const originalFilename = safeFilename(input.originalFilename);
     if (!originalFilename.toLowerCase().endsWith(".zip")) {
-      throw new GodotBuildError("INVALID_ARCHIVE", "上传文件必须是 .zip 原工程归档", "upload");
+      throw new GodotBuildError("INVALID_ARCHIVE", "上传文件必须是 Godot Web 游戏 ZIP 包", "upload");
     }
 
     let project: GodotProjectRecord;
     if (input.projectId) {
       const existing = this.state.projects[input.projectId];
-      if (!existing) {
-        throw new GodotBuildError("PROJECT_NOT_FOUND", "Godot 工程不存在", "upload");
-      }
+      if (!existing) throw new GodotBuildError("PROJECT_NOT_FOUND", "Godot 游戏不存在", "upload");
       project = existing;
     } else {
       const now = new Date().toISOString();
@@ -155,7 +143,7 @@ export class GodotBuildService {
       id: buildId,
       projectId: project.id,
       engine: "godot",
-      engineVersion: SUPPORTED_GODOT_VERSION,
+      engineVersion: GODOT_PACKAGE_MODE,
       sourceFilename: originalFilename,
       status: "queued",
       stage: "upload",
@@ -164,7 +152,7 @@ export class GodotBuildService {
     this.state.builds[buildId] = build;
     project.latestBuildId = buildId;
     this.queue.push(buildId);
-    this.appendLog(buildId, `Queued ${originalFilename}\nEngine baseline: ${SUPPORTED_GODOT_VERSION}\n`);
+    this.appendLog(buildId, `Queued ${originalFilename}\nPackage mode: prebuilt Godot Web; no engine required.\n`);
     await this.persist();
     void this.pump();
     return { project: structuredClone(project), build: structuredClone(build) };
@@ -178,13 +166,13 @@ export class GodotBuildService {
 
   getProject(projectId: string): GodotProjectRecord {
     const project = this.state.projects[projectId];
-    if (!project) throw new GodotBuildError("PROJECT_NOT_FOUND", "Godot 工程不存在", "upload");
+    if (!project) throw new GodotBuildError("PROJECT_NOT_FOUND", "Godot 游戏不存在", "upload");
     return structuredClone(project);
   }
 
   getBuild(buildId: string): GodotBuildRecord {
     const build = this.state.builds[buildId];
-    if (!build) throw new GodotBuildError("BUILD_NOT_FOUND", "构建任务不存在", "upload");
+    if (!build) throw new GodotBuildError("BUILD_NOT_FOUND", "发布任务不存在", "upload");
     return structuredClone(build);
   }
 
@@ -240,10 +228,7 @@ export class GodotBuildService {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      while (this.queue.length > 0) {
-        const buildId = this.queue.shift()!;
-        await this.processBuild(buildId);
-      }
+      while (this.queue.length > 0) await this.processBuild(this.queue.shift()!);
     } finally {
       this.pumping = false;
       for (const resolve of this.idleWaiters) resolve();
@@ -262,8 +247,7 @@ export class GodotBuildService {
     const project = this.state.projects[build.projectId];
     const workDir = join(this.workRoot, buildId);
     const extractedDir = join(workDir, "extracted");
-    const buildProjectDir = join(workDir, "project");
-    const artifactDir = join(workDir, "artifacts");
+    const packageDir = join(workDir, "package");
     const archivePath = join(this.uploadsRoot, project.id, `${buildId}.zip`);
     let stage: BuildStage = "validation";
 
@@ -274,45 +258,27 @@ export class GodotBuildService {
 
     try {
       await extractProjectArchive(archivePath, extractedDir, this.archiveLimits);
-      const inspection = await inspectGodotProject(extractedDir);
-      project.name = inspection.name;
+      const inspection = await inspectGodotWebPackage(extractedDir);
+      project.name = inspection.title ?? project.name;
       await this.persist();
 
       stage = "prepare";
       await this.setStage(build, stage);
-      await cp(inspection.projectRoot, buildProjectDir, {
-        recursive: true,
-        filter: (source) => {
-          const path = relative(inspection.projectRoot, source).replaceAll("\\", "/");
-          const firstSegment = path.split("/")[0];
-          return firstSegment !== ".git" && firstSegment !== ".godot";
-        },
-      });
-
-      stage = "export";
-      await this.setStage(build, stage);
-      const result = await this.exporter.build({
-        projectDir: buildProjectDir,
-        engineVersion: SUPPORTED_GODOT_VERSION,
-        outputDir: artifactDir,
-        logFile: join(this.logsRoot, `${buildId}.log`),
-        timeoutMs: this.buildTimeoutMs,
-        onLog: (text) => this.appendLog(buildId, text),
-      });
+      await cp(inspection.packageRoot, packageDir, { recursive: true });
 
       stage = "verify";
       await this.setStage(build, stage);
-      await verifyWebArtifacts(result.artifactDir);
-      await compressWebArtifacts(result.artifactDir);
+      await verifyGodotWebPackage(packageDir);
+      await compressWebPackage(packageDir);
 
       stage = "publish";
       await this.setStage(build, stage);
       const releaseDir = join(this.releasesRoot, project.id, buildId);
       await mkdir(dirname(releaseDir), { recursive: true });
-      await rename(result.artifactDir, releaseDir);
+      await rename(packageDir, releaseDir);
 
-      build.entrypoint = result.entrypoint;
-      build.runtime = result.runtime;
+      build.entrypoint = inspection.entrypoint;
+      build.runtime = "web";
       build.status = "succeeded";
       build.finishedAt = new Date().toISOString();
       project.currentBuildId = build.id;
@@ -320,10 +286,10 @@ export class GodotBuildService {
       this.appendLog(buildId, `Published ${project.id}/${buildId}/index.html\n`);
     } catch (cause) {
       const error =
-        cause instanceof GodotBuildError
+        cause instanceof GodotBuildError || cause instanceof GodotWebPackageError
           ? cause
           : new GodotBuildError(
-              "BUILD_FAILED",
+              "PACKAGE_PUBLISH_FAILED",
               cause instanceof Error ? cause.message : String(cause),
               stage,
               { cause },

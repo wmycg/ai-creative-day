@@ -1,3 +1,5 @@
+export * from "./godot-web.js";
+
 export type EngineKind = "godot" | "unity" | "unreal";
 export type RuntimeKind = "web" | "win64-pixel-streaming";
 export type EngineBuildStatus = "queued" | "running" | "succeeded" | "failed";

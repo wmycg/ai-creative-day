@@ -4,14 +4,7 @@ import { join } from "node:path";
 import test from "node:test";
 import type { FastifyInstance } from "fastify";
 import { createServer } from "../src/server.js";
-import { GodotBuildError } from "../src/godot/types.js";
-import {
-  FakeGodotExporter,
-  VALID_PROJECT,
-  createZip,
-  tempDirectory,
-  writeSuccessfulArtifacts,
-} from "./helpers.js";
+import { createZip, godotWebEntries, tempDirectory } from "./helpers.js";
 
 const authorization = { authorization: "Bearer test-admin" };
 
@@ -19,9 +12,7 @@ function multipart(filename: string, contents: Buffer): { payload: Buffer; conte
   const boundary = "----godot-test-boundary";
   return {
     payload: Buffer.concat([
-      Buffer.from(
-        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/zip\r\n\r\n`,
-      ),
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/zip\r\n\r\n`),
       contents,
       Buffer.from(`\r\n--${boundary}--\r\n`),
     ]),
@@ -29,12 +20,7 @@ function multipart(filename: string, contents: Buffer): { payload: Buffer; conte
   };
 }
 
-async function upload(
-  app: FastifyInstance,
-  filename: string,
-  contents: Buffer,
-  projectId?: string,
-) {
+async function upload(app: FastifyInstance, filename: string, contents: Buffer, projectId?: string) {
   const body = multipart(filename, contents);
   return app.inject({
     method: "POST",
@@ -60,20 +46,14 @@ async function waitForBuild(app: FastifyInstance, buildId: string) {
 
 test("serves admin upload, stable play redirect and Godot Web MIME headers", async (t) => {
   const root = await tempDirectory(t);
-  const exporter = new FakeGodotExporter();
-  const app = await createServer({
-    dataDir: join(root, "data"),
-    adminToken: "test-admin",
-    exporter,
-    logger: false,
-  });
+  const app = await createServer({ dataDir: join(root, "data"), adminToken: "test-admin", logger: false });
   t.after(() => app.close());
 
   const unauthorized = await app.inject({ method: "GET", url: "/admin/api/godot/projects" });
   assert.equal(unauthorized.statusCode, 401);
 
   const archive = join(root, "game.zip");
-  await createZip(archive, { "Game/project.godot": VALID_PROJECT, "Game/Main.gd": "extends Node" });
+  await createZip(archive, godotWebEntries());
   const uploaded = await upload(app, "game.zip", await readFile(archive));
   assert.equal(uploaded.statusCode, 202, uploaded.body);
   const { project, build } = uploaded.json();
@@ -115,40 +95,25 @@ test("serves admin upload, stable play redirect and Godot Web MIME headers", asy
 
 test("a failed replacement upload leaves the stable URL on the old build", async (t) => {
   const root = await tempDirectory(t);
-  const exporter = new FakeGodotExporter();
-  exporter.handler = async (context, invocation) => {
-    if (invocation === 2) throw new GodotBuildError("EXPORT_FAILED", "dependency missing", "export");
-    await writeSuccessfulArtifacts(context);
-  };
-  const app = await createServer({
-    dataDir: join(root, "data"),
-    adminToken: "test-admin",
-    exporter,
-    logger: false,
-  });
+  const app = await createServer({ dataDir: join(root, "data"), adminToken: "test-admin", logger: false });
   t.after(() => app.close());
 
   const firstArchive = join(root, "v1.zip");
   const secondArchive = join(root, "v2.zip");
-  await createZip(firstArchive, { "Game/project.godot": VALID_PROJECT });
-  await createZip(secondArchive, {
-    "Game/project.godot": VALID_PROJECT.replace("Test Game", "Version 2"),
-  });
+  await createZip(firstArchive, godotWebEntries("Game", "Version 1"));
+  const invalidEntries = godotWebEntries("Game", "Version 2");
+  delete invalidEntries["Game/index.wasm"];
+  await createZip(secondArchive, invalidEntries);
   const first = (await upload(app, "v1.zip", await readFile(firstArchive))).json();
   await waitForBuild(app, first.build.id);
   const originalPlay = await app.inject({ method: "GET", url: first.project.playUrl });
 
-  const secondUpload = await upload(
-    app,
-    "v2.zip",
-    await readFile(secondArchive),
-    first.project.id,
-  );
+  const secondUpload = await upload(app, "v2.zip", await readFile(secondArchive), first.project.id);
   assert.equal(secondUpload.statusCode, 202, secondUpload.body);
   const second = secondUpload.json();
   const failed = await waitForBuild(app, second.build.id);
   assert.equal(failed.status, "failed");
-  assert.equal(failed.error.code, "EXPORT_FAILED");
+  assert.equal(failed.error.code, "INVALID_GODOT_WEB_PACKAGE");
 
   const currentPlay = await app.inject({ method: "GET", url: first.project.playUrl });
   assert.equal(currentPlay.statusCode, 302);

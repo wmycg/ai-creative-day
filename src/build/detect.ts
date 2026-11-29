@@ -1,5 +1,5 @@
 import yauzl, { type ZipFile } from "yauzl";
-import { EngineBuildError, type EngineKind } from "@ai-creative-day/engine-sdk";
+import { EngineBuildError, GODOT_WEB_REQUIRED_FILES, type EngineKind } from "@ai-creative-day/engine-sdk";
 
 function openArchive(path: string): Promise<ZipFile> {
   return new Promise((resolve, reject) => {
@@ -22,6 +22,7 @@ export async function detectArchiveEngine(archivePath: string): Promise<EngineKi
 
   return new Promise<EngineKind>((resolve, reject) => {
     const engines = new Set<EngineKind>();
+    const godotWebFiles = new Set<string>();
     let entries = 0;
     let settled = false;
     const fail = (cause: unknown) => {
@@ -42,13 +43,14 @@ export async function detectArchiveEngine(archivePath: string): Promise<EngineKi
     archive.once("end", () => {
       if (settled) return;
       settled = true;
+      if (GODOT_WEB_REQUIRED_FILES.every((file) => godotWebFiles.has(file))) engines.add("godot");
       if (engines.size !== 1) {
         reject(
           new EngineBuildError(
             engines.size === 0 ? "ENGINE_NOT_DETECTED" : "AMBIGUOUS_ENGINE",
             engines.size === 0
-              ? "未找到 .uproject、ProjectSettings/ProjectVersion.txt 或 project.godot"
-              : "归档中同时包含多种引擎标识，请只上传一个原工程",
+              ? "未找到 Unity/Unreal 原工程标识或完整的 Godot Web 游戏包"
+              : "归档中同时包含多种引擎标识，请只上传一个游戏包或原工程",
             "validation",
           ),
         );
@@ -69,6 +71,10 @@ export async function detectArchiveEngine(archivePath: string): Promise<EngineKi
         engines.add("unity");
       }
       if (name === "project.godot" || name.endsWith("/project.godot")) engines.add("godot");
+      const basename = name.split("/").pop();
+      if (basename && (GODOT_WEB_REQUIRED_FILES as readonly string[]).includes(basename)) {
+        godotWebFiles.add(basename);
+      }
       archive.readEntry();
     });
     archive.readEntry();

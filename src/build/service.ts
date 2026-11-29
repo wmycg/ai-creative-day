@@ -3,7 +3,7 @@ import { appendFileSync } from "node:fs";
 import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join, relative } from "node:path";
 import { extractProjectArchive, type ArchiveLimits } from "../godot/archive.js";
-import { compressWebArtifacts } from "../godot/exporter.js";
+import { compressWebPackage } from "@ai-creative-day/engine-sdk";
 import {
   EngineBuildError,
   type EngineBuildAdapter,
@@ -300,7 +300,7 @@ export class EngineBuildService {
       stage = "verify";
       await this.setStage(build, stage);
       await this.options.verifyArtifacts(result.artifactDir, result);
-      if (result.runtime === "web") await compressWebArtifacts(result.artifactDir);
+      if (result.runtime === "web") await compressWebPackage(result.artifactDir);
 
       stage = "publish";
       await this.setStage(build, stage);

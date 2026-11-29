@@ -8,7 +8,7 @@ import {
   type EngineBuildContext,
   type EngineBuildResult,
 } from "@ai-creative-day/engine-sdk";
-import { runCommand, type CommandRunner } from "../godot/exporter.js";
+import { runCommand, type CommandRunner } from "../build/process.js";
 import { SUPPORTED_UNITY_VERSION } from "./project.js";
 
 const EDITOR_SCRIPT = `using System;

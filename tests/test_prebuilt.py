@@ -58,6 +58,10 @@ class PrebuiltTests(unittest.IsolatedAsyncioTestCase):
         data = package(entry)
         bid = (await self.parse(await self.upload(data, entry), 202))['id']
         self.assertEqual((await self.client.post('/api/play')).status, 409)
+        self.assertEqual((await self.client.post(f'/api/play?build={bid}')).status, 409)
+        self.assertEqual((await self.client.get(f'/api/admin/builds/{bid}')).status, 401)
+        status = await self.parse(await self.client.get(f'/api/admin/builds/{bid}', headers=ADMIN), 200)
+        self.assertEqual(status, {'id': bid, 'status': 'candidate', 'phase': 'imported'})
         builds = await self.parse(await self.client.get('/api/admin/builds', headers=ADMIN), 200)
         self.assertEqual(builds['builds'][0]['status'], 'candidate')
         log = await self.client.get(f'/api/admin/builds/{bid}/log', headers=ADMIN)
@@ -108,3 +112,5 @@ class PrebuiltTests(unittest.IsolatedAsyncioTestCase):
         state.confirm(smoke['id'])
         self.assertEqual(state.enqueue()['build_id'], new)
         self.assertEqual(state.session(bound['id'])['build_id'], old)
+        pinned = await self.parse(await self.client.post(f'/api/play?build={old}'), 202)
+        self.assertEqual(state.session(pinned['id'])['build_id'], old)

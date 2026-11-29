@@ -76,6 +76,17 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
     def locate(request):
         return request.match_info['id']
 
+    def validate_build_id(bid):
+        if not re.fullmatch(r'[0-9a-f]{32}', bid):
+            raise web.HTTPBadRequest(text='构建 ID 格式无效')
+        return bid
+
+    def requested_build(request):
+        ids = request.query.getall('build', [])
+        if len(ids) > 1:
+            raise web.HTTPBadRequest(text='只能指定一个构建 ID')
+        return validate_build_id(ids[0]) if ids else None
+
     def find_build(bid):
         build = state.build(bid)
         if not build:
@@ -136,6 +147,8 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
     app = web.Application(middlewares=[errors], client_max_size=MIB)
 
     async def ui(request):
+        if request.path == '/play':
+            requested_build(request)
         name = {'/': 'play.html', '/play': 'play.html', '/admin': 'admin.html'}[request.path]
         return send_file(WEB / name, 'text/html; charset=utf-8')
 
@@ -155,6 +168,9 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
             raise web.HTTPBadRequest(text='入口路径编码无效') from exc
         if not entry or len(entry) > 1024:
             raise web.HTTPBadRequest(text='请填写 ZIP 内的 EXE 相对路径')
+        project = request.headers.get('X-UE-Project')
+        if project is not None:
+            validate_build_id(project)
         bid = secrets.token_hex(16)
         directory = root / bid
         directory.mkdir()
@@ -173,7 +189,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
                     raise web.HTTPBadRequest(text=f'Win64 包校验失败：{exc}') from exc
             temp.replace(artifact)
             audit.write_text(f'Win64 ZIP imported; pending Pixel Streaming 2 verification\nEntry: {entry}\nSHA-256: {sha}\n', encoding='utf-8')
-            state.create_candidate(bid, entry, sha)
+            state.create_candidate(bid, entry, sha, project=project)
         except BaseException:
             if temp is not None:
                 temp.unlink(missing_ok=True)
@@ -183,6 +199,11 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
             raise
         return web.json_response({'id': bid}, status=202)
 
+    async def build_status(request):
+        admin(request)
+        build = find_build(validate_build_id(locate(request)))
+        return web.json_response({key: build[key] for key in ('id', 'status', 'phase')})
+
     async def log(request):
         admin(request)
         build = find_build(locate(request))
@@ -190,9 +211,11 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
 
     async def enqueue(request):
         bid = request.match_info.get('id')
-        if bid:
+        if bid is not None:
             admin(request)
-        session = state.enqueue(bid)
+            session = state.enqueue(bid)
+        else:
+            session = state.enqueue(published_build_id=requested_build(request))
         return web.json_response({'id': session['id'], 'token': token_for(session['id'])}, status=202)
 
     async def play(request):
@@ -346,6 +369,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
         app.router.add_get(route, sdk)
     app.router.add_get('/api/admin/builds', builds, allow_head=False)
     app.router.add_post('/api/admin/builds', builds)
+    app.router.add_get('/api/admin/builds/{id}', build_status)
     app.router.add_get('/api/admin/builds/{id}/log', log)
     app.router.add_post('/api/admin/builds/{id}/smoke', enqueue)
     app.router.add_post('/api/admin/smoke/{id}/confirm', confirm)

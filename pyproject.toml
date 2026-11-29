@@ -5,8 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "unity-site-sdk"
 version = "0.1.0"
-description = "Server-side client for remote Unity Web builds"
+description = "Server-side clients for Unity, Godot, and Unreal jobs"
 requires-python = ">=3.10"
 
 [tool.setuptools]
-packages = ["unity_site_sdk"]
+packages = ["unity_site_sdk", "engine_site_sdk"]

@@ -76,6 +76,8 @@
     const $ = (id) => document.getElementById(id);
     const fragment = new URLSearchParams(location.hash.slice(1));
     const smoke = fragment.get('smoke') === '1';
+    const build = location.pathname === '/play' ? new URLSearchParams(location.search).get('build') : null;
+    const startPath = build === null ? '/api/play' : `/api/play?${new URLSearchParams({ build })}`;
     const terminal = new Set(['ended', 'expired', 'failed', 'cleanup', 'cancelled']);
     const unavailable = new Set([401, 403, 404, 409, 410]);
     let session = null;
@@ -307,7 +309,7 @@
       if (leaving) return;
       message('status', '正在申请试玩会话…');
       try {
-        const response = await request('/api/play', { method: 'POST' });
+        const response = await request(startPath, { method: 'POST' });
         const { id, token } = await response.json();
         if (leaving) {
           void request(sessionPath({ id }), { method: 'DELETE', token, keepalive: true }).catch(() => {});
@@ -315,7 +317,8 @@
         }
         begin(id, token);
       } catch (error) {
-        message('status', error.status === 409 ? '当前没有可用的稳定版本。' : '无法创建试玩会话，请稍后重试。', true);
+        const unavailableBuild = build === null ? '当前没有可用的稳定版本。' : '指定构建当前不可试玩。';
+        message('status', error.status === 409 ? unavailableBuild : '无法创建试玩会话，请稍后重试。', true);
         $('start').disabled = false;
       }
     });

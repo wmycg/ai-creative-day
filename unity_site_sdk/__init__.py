@@ -21,12 +21,14 @@ class UnityAPIError(RuntimeError):
         self.job = job
 
 
-class UnityClient:
+class _JobsClient:
     """Call from your website backend with the user ID from its verified session.
 
     Keep the site token on the backend. Do not accept user_id from an upload form.
     Each request has its own connection and never follows redirects.
     """
+
+    _service_name = 'Unity build service'
 
     def __init__(self, origin: str, token: str, *, timeout: float = 60):
         url = urlsplit(origin)
@@ -51,7 +53,7 @@ class UnityClient:
             headers.update({'Content-Length': str(size), 'Content-Type': 'application/zip'})
         connection = self._connect(self._host, self._port, timeout=self._timeout)
         try:
-            connection.request(method, '/api/site/jobs' + path, body=body, headers=headers)
+            connection.request(method, self._jobs_path + path, body=body, headers=headers)
             response = connection.getresponse()
             if response.status != expected:
                 payload = {}
@@ -65,14 +67,14 @@ class UnityClient:
                                     job=payload.get('job'))
         except (HTTPException, OSError) as error:
             connection.close()
-            raise UnityAPIError(f'Could not reach the Unity build service: {error}') from error
+            raise UnityAPIError(f'Could not reach the {self._service_name}: {error}') from error
         except BaseException:
             connection.close()
             raise
         try:
             yield response
         except (HTTPException, TimeoutError, ConnectionError) as error:
-            raise UnityAPIError(f'Incomplete response from the Unity build service: {error}') from error
+            raise UnityAPIError(f'Incomplete response from the {self._service_name}: {error}') from error
         finally:
             connection.close()
 
@@ -82,33 +84,24 @@ class UnityClient:
             raise ValueError('Invalid job ID.')
         return '/' + job_id
 
-    @staticmethod
-    def _json(response, key):
+    def _json(self, response, key):
         try:
             return json.loads(response.read(4 * 1024 * 1024))[key]
         except (ValueError, KeyError, TypeError, RecursionError) as error:
-            raise UnityAPIError('Invalid response from the Unity build service.', status=response.status) from error
+            raise UnityAPIError(f'Invalid response from the {self._service_name}.', status=response.status) from error
 
-    def submit(self, user_id: str, source_zip: str | os.PathLike) -> dict:
-        """Stream an original Unity project ZIP and return the queued job."""
-        return self._submit_zip(user_id, source_zip, 'project')
-
-    def submit_web(self, user_id: str, web_zip: str | os.PathLike) -> dict:
-        """Publish an exported Unity Web ZIP without scheduling a Unity build."""
-        return self._submit_zip(user_id, web_zip, 'web')
-
-    def _submit_zip(self, user_id, archive, kind):
+    def _submit_zip(self, user_id, archive, **parameters):
         path = Path(archive)
         if path.suffix.lower() != '.zip':
             raise ValueError('Expected a ZIP file.')
         with path.open('rb') as source:
-            query = '?' + urlencode({'name': path.name, 'kind': kind})
+            query = '?' + urlencode({'name': path.name, **parameters})
             with self._request('POST', query, user_id, body=source, size=os.fstat(source.fileno()).st_size,
                                expected=202) as response:
                 return self._json(response, 'job')
 
     def get_job(self, user_id: str, job_id: str) -> dict:
-        """Return status, phase, error and public playUrl when published."""
+        """Return the job record, including its playUrl when published."""
         with self._request('GET', self._job_path(job_id), user_id) as response:
             return self._json(response, 'job')
 
@@ -121,6 +114,20 @@ class UnityClient:
         """Return the bounded diagnostic log for a job."""
         with self._request('GET', self._job_path(job_id) + '/log', user_id) as response:
             return response.read(1024 * 1024).decode('utf-8', errors='replace')
+
+
+class UnityClient(_JobsClient):
+    """Submit Unity Web builds from your website backend."""
+
+    _jobs_path = '/api/site/jobs'
+
+    def submit(self, user_id: str, source_zip: str | os.PathLike) -> dict:
+        """Stream an original Unity project ZIP and return the queued job."""
+        return self._submit_zip(user_id, source_zip, kind='project')
+
+    def submit_web(self, user_id: str, web_zip: str | os.PathLike) -> dict:
+        """Publish an exported Unity Web ZIP without scheduling a Unity build."""
+        return self._submit_zip(user_id, web_zip, kind='web')
 
     def download_artifact(self, user_id: str, job_id: str, destination: str | os.PathLike) -> Path:
         """Stream a published Web ZIP; replace destination only after a complete download."""

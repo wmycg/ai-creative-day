@@ -62,6 +62,9 @@ class State:
         if 'hard_deadline' not in {row['name'] for row in self._db.execute('PRAGMA table_info(sessions)')}:
             self._db.execute('ALTER TABLE sessions ADD COLUMN hard_deadline REAL')
 
+        if 'project' not in {row['name'] for row in self._db.execute('PRAGMA table_info(builds)')}:
+            self._db.execute('ALTER TABLE builds ADD COLUMN project TEXT')
+
     def close(self):
         with self._lock:
             self._db.close()
@@ -138,16 +141,16 @@ class State:
                 or row["node"] != node or row["lease"] != lease):
             raise ValueError("invalid task state, node, or lease")
 
-    def create_candidate(self, id, entry, sha256):
+    def create_candidate(self, id, entry, sha256, *, project=None):
         self._text(entry, 'entry')
         self._text(sha256, 'sha256')
         with self._transaction():
             if self._build_row(id) is not None:
                 raise ValueError('build id already exists')
             self._db.execute("""
-                INSERT INTO builds(id, status, phase, entry, sha256)
-                VALUES (?, 'candidate', 'imported', ?, ?)
-            """, (id, entry, sha256))
+                INSERT INTO builds(id, status, phase, entry, sha256, project)
+                VALUES (?, 'candidate', 'imported', ?, ?, ?)
+            """, (id, entry, sha256, project))
             return self._result(self._build_row(id), _BUILD_FIELDS)
 
     def list_builds(self):
@@ -165,11 +168,18 @@ class State:
         with self._transaction():
             return self._result(self._active_row(), _BUILD_FIELDS)
 
-    def enqueue(self, build_id=None):
+    def enqueue(self, build_id=None, *, published_build_id=None):
         with self._transaction() as now:
             candidate = build_id is not None
-            build = self._build_row(build_id) if candidate else self._active_row()
-            if build is None or (candidate and build["status"] != "candidate"):
+            if candidate and published_build_id is not None:
+                raise ValueError("specify only one build selection")
+            if candidate:
+                build = self._build_row(build_id)
+            elif published_build_id is not None:
+                build = self._build_row(published_build_id)
+            else:
+                build = self._active_row()
+            if build is None or build["status"] != ("candidate" if candidate else "published"):
                 raise ValueError("no eligible build for this session")
             id = uuid.uuid4().hex
             self._db.execute("""
@@ -251,7 +261,8 @@ class State:
             if session is None or not session["candidate"] or session["status"] != "ready":
                 raise ValueError("publication requires a ready candidate session")
             build = self._build_row(session["build_id"])
-            active = self._active_row()
+            active = self._one("SELECT seq FROM builds WHERE status='published' AND project IS ? ORDER BY seq DESC LIMIT 1",
+                               build['project'])
             if build["status"] != "candidate" or (active is not None and build["seq"] <= active["seq"]):
                 raise ValueError("build is not a newer candidate")
             self._db.execute("UPDATE builds SET status = 'published' WHERE id = ?", (build["id"],))

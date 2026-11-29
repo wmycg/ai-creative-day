@@ -36,7 +36,7 @@
     <header>
       <span class="eyebrow">UE 串流 / 管理员</span>
       <h1>构建控制台</h1>
-      <p>上传构建包、查看日志，并在独立页面验收候选版本。</p>
+      <p>导入已打包的 Win64 游戏、查看日志，并在独立页面验收候选版本。</p>
     </header>
     <section aria-labelledby="access-title">
       <h2 id="access-title">管理员凭据</h2>
@@ -47,10 +47,13 @@
       </form>
     </section>
     <section aria-labelledby="upload-title">
-      <h2 id="upload-title">上传构建</h2>
+      <h2 id="upload-title">导入 Win64 Pixel Streaming 2 包</h2>
+      <p id="zip-hint" class="muted">请在 UE 项目中启用 Pixel Streaming 2（PS2），打包为 Windows 64 位，将完整打包输出目录压成 ZIP，保留原有目录结构和依赖文件。不要上传 UE 源工程或只压缩 EXE。</p>
+      <p id="entry-hint" class="muted">填写从 ZIP 根目录到游戏启动 EXE 的精确相对路径，大小写与包内一致，使用 <code>/</code> 分隔。例如 <code>Windows/MyGame.exe</code>；如果 EXE 就在 ZIP 根目录，填 <code>MyGame.exe</code>。</p>
       <form id="upload" autocomplete="off">
-        <input id="zip" type="file" accept=".zip,application/zip" aria-label="构建 ZIP 包" required>
-        <button id="send" class="primary" type="submit" disabled>上传 ZIP</button>
+        <input id="zip" type="file" accept=".zip,application/zip" aria-label="Win64 打包 ZIP" aria-describedby="zip-hint" required>
+        <input id="entry" type="text" aria-label="ZIP 内游戏 EXE 路径" aria-describedby="entry-hint" placeholder="Windows/MyGame.exe" required>
+        <button id="send" class="primary" type="submit" disabled>导入 ZIP</button>
       </form>
     </section>
     <section aria-labelledby="build-title">
@@ -93,7 +96,11 @@
         ...options, cache: 'no-store',
         headers: { Authorization: `Bearer ${bearer}`, ...options.headers }
       });
-      if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`);
+      if (!response.ok) {
+        const type = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase();
+        const detail = type === 'text/plain' ? (await response.text()).trim() : '';
+        throw new Error(detail || `请求失败（HTTP ${response.status}）`);
+      }
       return response;
     }
 
@@ -134,7 +141,7 @@
             throw error;
           }
         }));
-        if (!build.active) addAction(actions, '候选试玩', () => startSmoke(path));
+        if (build.status === 'candidate') addAction(actions, '候选试玩', () => startSmoke(path));
       }
     }
 
@@ -174,7 +181,7 @@
     function refresh() {
       return run('正在加载构建列表…', async () => {
         await loadBuilds();
-        notice($('builds').rows.length ? '构建列表已更新。' : '暂无构建，请上传 ZIP 包。');
+        notice($('builds').rows.length ? '构建列表已更新。' : '暂无构建，请导入 Win64 ZIP 包。');
       });
     }
 
@@ -195,17 +202,22 @@
     $('upload').addEventListener('submit', (event) => {
       event.preventDefault();
       const file = $('zip').files[0];
+      const entry = $('entry').value;
       if (!file || !/\.zip$/i.test(file.name) || !file.size) return notice('请选择非空的 ZIP 文件。', true);
-      void run('正在上传 ZIP…', async () => {
+      if (!entry.trim()) return notice('请填写 ZIP 内的 EXE 相对路径。', true);
+      void run('正在导入 ZIP，等待服务端校验…', async () => {
         const { id } = await (await request(buildsPath, {
-          method: 'POST', headers: { 'Content-Type': 'application/zip' }, body: file
+          method: 'POST',
+          headers: { 'Content-Type': 'application/zip', 'X-UE-Entry': encodeURIComponent(entry) },
+          body: file
         })).json();
         $('zip').value = '';
+        $('entry').value = '';
         try {
           await loadBuilds();
-          notice(`构建 ${id} 已上传。`);
+          notice(`构建 ${id} 已导入，待候选试玩。`);
         } catch {
-          notice(`构建 ${id} 已上传，但列表刷新失败，请手动刷新。`, true);
+          notice(`构建 ${id} 已导入，但列表刷新失败，请手动刷新。`, true);
         }
       });
     });

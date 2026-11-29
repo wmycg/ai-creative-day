@@ -35,9 +35,9 @@ import uuid
 import aiohttp
 
 if __package__:
-    from .build_worker import extract_zip
+    from .archive import extract_zip
 else:
-    from build_worker import extract_zip
+    from archive import extract_zip
 
 
 LOG = logging.getLogger("gpu_worker")

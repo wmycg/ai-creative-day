@@ -7,10 +7,12 @@ import os
 import re
 import secrets
 import time
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+from urllib.parse import unquote
 
 from aiohttp import WSMsgType, web
 
+from .archive import ArchiveError, validate_artifact
 from .state import State
 
 WEB = Path(__file__).with_name('web')
@@ -34,6 +36,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
     root.mkdir(parents=True, exist_ok=True)
     state = State(root / 'state.sqlite3', clock=clock)
     tunnels = {}
+    import_lock = asyncio.Lock()
     signing_key = hashlib.sha256(('ue-session:' + admin_token).encode()).digest()
 
     def same(a, b):
@@ -94,7 +97,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
             raise web.HTTPNotFound(text='文件不存在或未配置')
         return web.FileResponse(path, headers={'Content-Type': content_type} if content_type else None)
 
-    async def receive(request, target, limit, expected=None):
+    async def receive(request, target, limit):
         digest = hashlib.sha256()
         temp = target.with_name('.' + secrets.token_hex(16))
         size = 0
@@ -106,7 +109,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
                         raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=size)
                     digest.update(part)
                     await asyncio.to_thread(output.write, part)
-            if size == 0 and expected != 'log':
+            if size == 0:
                 raise web.HTTPBadRequest(text='文件为空')
             return temp, digest.hexdigest()
         except BaseException:
@@ -144,15 +147,36 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
         admin(request)
         if request.method == 'GET':
             return web.json_response({'builds': state.list_builds()})
+        try:
+            entry = unquote(request.headers.get('X-UE-Entry', ''), errors='strict')
+        except UnicodeError as exc:
+            raise web.HTTPBadRequest(text='入口路径编码无效') from exc
+        if not entry or len(entry) > 1024:
+            raise web.HTTPBadRequest(text='请填写 ZIP 内的 EXE 相对路径')
         bid = secrets.token_hex(16)
         directory = root / bid
         directory.mkdir()
+        artifact, audit = directory / 'artifact.zip', directory / 'build.log'
+        temp = None
         try:
-            temp, _ = await receive(request, directory / 'source.zip', 8 * 1024 * MIB)
-            temp.replace(directory / 'source.zip')
-            state.create(bid)
+            temp, sha = await receive(request, artifact, 8 * 1024 * MIB)
+            async with import_lock:
+                validation = asyncio.create_task(asyncio.to_thread(validate_artifact, temp, entry))
+                try:
+                    await asyncio.shield(validation)
+                except asyncio.CancelledError:
+                    await asyncio.gather(validation, return_exceptions=True)
+                    raise
+                except ArchiveError as exc:
+                    raise web.HTTPBadRequest(text=f'Win64 包校验失败：{exc}') from exc
+            temp.replace(artifact)
+            audit.write_text(f'Win64 ZIP imported; pending Pixel Streaming 2 verification\nEntry: {entry}\nSHA-256: {sha}\n', encoding='utf-8')
+            state.create_candidate(bid, entry, sha)
         except BaseException:
-            (directory / 'source.zip').unlink(missing_ok=True)
+            if temp is not None:
+                temp.unlink(missing_ok=True)
+            artifact.unlink(missing_ok=True)
+            audit.unlink(missing_ok=True)
             directory.rmdir()
             raise
         return web.json_response({'id': bid}, status=202)
@@ -200,53 +224,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
         return web.json_response({'ok': True})
 
     async def claim(request):
-        role = request.match_info['role']
-        name = node(request, role)
-        return web.json_response({'job': (state.claim_build if role == 'build' else state.claim_gpu)(name)})
-
-    async def build_node(request):
-        name = node(request, 'build')
-        bid, action = locate(request), request.match_info['action']
-        if request.method == 'GET' and action == 'source':
-            state.validate_build(name, bid, request.query.get('lease'))
-            return send_file(blob(bid, 'source.zip'), 'application/zip')
-        if request.method == 'PUT' and action in ('artifact', 'log'):
-            lease = request.query.get('lease')
-            state.validate_build(name, bid, lease)
-            target = blob(bid, 'build.log' if action == 'log' else 'artifact.zip')
-            temp, sha = await receive(request, target, 32 * 1024 * MIB if action == 'artifact' else 128 * MIB, action)
-            try:
-                state.validate_build(name, bid, lease)
-                if action == 'artifact':
-                    checksum = target.with_suffix('.sha256')
-                    checksum.unlink(missing_ok=True)
-                    temp.replace(target)
-                    checksum.write_text(sha, encoding='ascii')
-                else:
-                    temp.replace(target)
-                return web.json_response({'sha256': sha})
-            finally:
-                temp.unlink(missing_ok=True)
-        if request.method != 'POST' or action not in ('heartbeat', 'finish'):
-            raise web.HTTPNotFound()
-        data = await payload(request)
-        lease = data.get('lease')
-        state.validate_build(name, bid, lease)
-        if action == 'heartbeat':
-            state.build_heartbeat(name, bid, lease)
-        else:
-            success, phase, entry, sha = (data.get(k) for k in ('success', 'phase', 'entry', 'sha256'))
-            if type(success) is not bool or not isinstance(phase, str) or not 1 <= len(phase) <= 100:
-                raise web.HTTPBadRequest(text='无效构建结果')
-            if success:
-                checksum = blob(bid, 'artifact.sha256')
-                if (not isinstance(entry, str) or not entry.lower().endswith('.exe') or '\\' in entry
-                    or ':' in entry or PurePosixPath(entry).is_absolute() or '..' in PurePosixPath(entry).parts
-                    or not isinstance(sha, str) or not re.fullmatch(r'[0-9a-f]{64}', sha)
-                    or not checksum.is_file() or sha != checksum.read_text(encoding='ascii')):
-                    raise web.HTTPConflict(text='Win64 产物入口或摘要无效')
-            state.finish_build(name, bid, lease, success, phase, entry, sha)
-        return web.json_response({'ok': True})
+        return web.json_response({'job': state.claim_gpu(node(request, 'gpu'))})
 
     def validate_gpu(request, name, lease, statuses):
         session = job(request)
@@ -310,7 +288,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
                     if force_relay:
                         options['iceTransportPolicy'] = 'relay'
                     packet['peerConnectionOptions'] = options
-                await player.send_str(json.dumps(packet))
+                await asyncio.wait_for(player.send_str(json.dumps(packet)), timeout=8)
         finally:
             tunnels.pop(sid, None)
             if slot['player'] and not slot['player'].closed:
@@ -336,7 +314,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT or slot['ws'].closed or job(request)['status'] != 'ready':
                     break
-                await slot['ws'].send_str(msg.data)
+                await asyncio.wait_for(slot['ws'].send_str(msg.data), timeout=8)
         finally:
             await slot['ws'].close()
         return ws
@@ -371,9 +349,8 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
     app.router.add_post('/api/play', enqueue)
     app.router.add_get('/api/play/{id}', play)
     app.router.add_delete('/api/play/{id}', play)
-    app.router.add_post('/node/{role:build|gpu}/claim', claim)
+    app.router.add_post('/node/gpu/claim', claim)
     app.router.add_get('/node/gpu/{id}/tunnel', tunnel)
-    app.router.add_route('*', '/node/build/{id}/{action}', build_node)
     app.router.add_route('*', '/node/gpu/{id}/{action}', gpu_node)
     app.router.add_get('/signal/{id}', signal)
     return app

@@ -129,6 +129,8 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
             response.headers['Referrer-Policy'] = 'no-referrer'
             response.headers['X-Content-Type-Options'] = 'nosniff'
             response.headers['X-Frame-Options'] = 'DENY'
+        if isinstance(response, web.HTTPException):
+            raise response
         return response
 
     app = web.Application(middlewares=[errors], client_max_size=MIB)
@@ -331,6 +333,7 @@ def create_app(root, admin_token, node_tokens, *, turn_urls=(), turn_secret='',
         yield
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+        state.close()
 
     async def close_ws(_):
         await asyncio.gather(*(slot['ws'].close() for slot in tuple(tunnels.values())), return_exceptions=True)

@@ -13,7 +13,6 @@ _SESSION_FIELDS = ("id", "status", "node", "lease", "build_id")
 
 
 class State:
-    BUILD_LEASE = 60
     GPU_LEASE = 30
     START_TIMEOUT = 120
     IDLE_TIMEOUT = 60
@@ -50,10 +49,12 @@ class State:
                 build_id TEXT NOT NULL REFERENCES builds(id),
                 candidate INTEGER NOT NULL
             );
-            CREATE INDEX IF NOT EXISTS build_queue ON builds(status, seq);
+            UPDATE builds SET status = 'failed', phase = 'retired',
+                node = NULL, lease = NULL, lease_until = NULL
+            WHERE status IN ('queued', 'building');
+            DROP INDEX IF EXISTS build_queue;
+            DROP INDEX IF EXISTS build_slot;
             CREATE INDEX IF NOT EXISTS session_queue ON sessions(status, seq);
-            CREATE UNIQUE INDEX IF NOT EXISTS build_slot ON builds(node)
-                WHERE status = 'building';
             CREATE UNIQUE INDEX IF NOT EXISTS gpu_slot ON sessions(node)
                 WHERE status IN ('starting', 'ready', 'cleanup');
             COMMIT;
@@ -61,17 +62,16 @@ class State:
         if 'hard_deadline' not in {row['name'] for row in self._db.execute('PRAGMA table_info(sessions)')}:
             self._db.execute('ALTER TABLE sessions ADD COLUMN hard_deadline REAL')
 
+    def close(self):
+        with self._lock:
+            self._db.close()
+
     @contextmanager
     def _transaction(self):
         with self._lock:
             self._db.execute("BEGIN IMMEDIATE")
             try:
                 now = self._clock()
-                self._db.execute("""
-                    UPDATE builds SET status = 'failed', phase = 'expired',
-                        lease = NULL, lease_until = NULL
-                    WHERE status = 'building' AND lease_until <= ?
-                """, (now,))
                 self._db.execute("""
                     UPDATE sessions SET status = 'cleanup', lease_until = NULL, deadline = NULL
                     WHERE status IN ('starting', 'ready') AND (lease_until <= ? OR deadline <= ? OR hard_deadline <= ?)
@@ -128,11 +128,9 @@ class State:
     def _busy(self, node):
         self._text(node, "node")
         return self._one("""
-            SELECT 1 FROM builds WHERE node = ? AND status = 'building'
-            UNION ALL
             SELECT 1 FROM sessions WHERE node = ? AND status IN ('starting', 'ready', 'cleanup')
             LIMIT 1
-        """, node, node) is not None
+        """, node) is not None
 
     @staticmethod
     def _owned(row, node, lease, *statuses):
@@ -140,11 +138,16 @@ class State:
                 or row["node"] != node or row["lease"] != lease):
             raise ValueError("invalid task state, node, or lease")
 
-    def create(self, id):
+    def create_candidate(self, id, entry, sha256):
+        self._text(entry, 'entry')
+        self._text(sha256, 'sha256')
         with self._transaction():
             if self._build_row(id) is not None:
-                raise ValueError("build id already exists")
-            self._db.execute("INSERT INTO builds(id, status) VALUES (?, 'queued')", (id,))
+                raise ValueError('build id already exists')
+            self._db.execute("""
+                INSERT INTO builds(id, status, phase, entry, sha256)
+                VALUES (?, 'candidate', 'imported', ?, ?)
+            """, (id, entry, sha256))
             return self._result(self._build_row(id), _BUILD_FIELDS)
 
     def list_builds(self):
@@ -161,50 +164,6 @@ class State:
     def active(self):
         with self._transaction():
             return self._result(self._active_row(), _BUILD_FIELDS)
-
-    def claim_build(self, node):
-        with self._transaction() as now:
-            if self._busy(node):
-                return None
-            row = self._one("SELECT id FROM builds WHERE status = 'queued' ORDER BY seq LIMIT 1")
-            if row is None:
-                return None
-            id = row["id"]
-            self._db.execute("""
-                UPDATE builds SET status = 'building', node = ?, lease = ?, lease_until = ?
-                WHERE id = ?
-            """, (node, secrets.token_urlsafe(24), now + self.BUILD_LEASE, id))
-            return self._result(self._build_row(id), _BUILD_FIELDS)
-
-    def validate_build(self, node, id, lease):
-        with self._transaction():
-            row = self._build_row(id)
-            self._owned(row, node, lease, "building")
-            return self._result(row, _BUILD_FIELDS)
-
-    def build_heartbeat(self, node, id, lease):
-        with self._transaction() as now:
-            row = self._build_row(id)
-            self._owned(row, node, lease, "building")
-            self._db.execute("UPDATE builds SET lease_until = ? WHERE id = ?", (now + self.BUILD_LEASE, id))
-            return self._result(row, _BUILD_FIELDS)
-
-    def finish_build(self, node, id, lease, success, phase, entry=None, sha256=None):
-        with self._transaction():
-            self._owned(self._build_row(id), node, lease, "building")
-            if not isinstance(success, bool):
-                raise ValueError("success must be a boolean")
-            self._text(phase, "phase")
-            if success:
-                self._text(entry, "entry")
-                self._text(sha256, "sha256")
-            else:
-                entry = sha256 = None
-            self._db.execute("""
-                UPDATE builds SET status = ?, phase = ?, entry = ?, sha256 = ?,
-                    lease = NULL, lease_until = NULL WHERE id = ?
-            """, ("candidate" if success else "failed", phase, entry, sha256, id))
-            return self._result(self._build_row(id), _BUILD_FIELDS)
 
     def enqueue(self, build_id=None):
         with self._transaction() as now:
